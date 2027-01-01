@@ -2,6 +2,7 @@ import AppHeader from "@/components/AppHeader";
 import ResizeHandles from "@/components/ResizeHandles";
 import Sidebar from "@/components/Sidebar";
 import { cn } from "@/lib/utils";
+import { detectWailsDesktop } from "@/lib/wails";
 import type React from "react";
 import { useEffect, useState } from "react";
 
@@ -9,8 +10,6 @@ import { useEffect, useState } from "react";
 // 差异：token-client 用 GetPlatform binding + serverMode 判断 Linux 边框/阴影，
 // loader 改为 UA 嗅探 + wails runtime 探测（serve 浏览器模式无窗口装饰）。
 
-/** 桌面应用判定：wails 会向页面注入 window.runtime；serve 模式（浏览器）没有。 */
-const detectDesktop = () => typeof window !== "undefined" && !!(window as unknown as { runtime?: unknown }).runtime;
 const detectLinux = () =>
   typeof navigator !== "undefined" && /Linux/i.test(navigator.platform || navigator.userAgent) && !/Android/i.test(navigator.userAgent);
 
@@ -23,8 +22,14 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
   const [desktop, setDesktop] = useState(false);
 
   useEffect(() => {
+    let alive = true;
     setLinux(detectLinux());
-    setDesktop(detectDesktop());
+    detectWailsDesktop().then((d) => {
+      if (alive) setDesktop(d);
+    });
+    return () => {
+      alive = false;
+    };
   }, []);
 
   return (

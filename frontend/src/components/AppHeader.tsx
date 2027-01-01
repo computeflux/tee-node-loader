@@ -1,6 +1,7 @@
 import { LanguageMenu } from "@/components/LanguageMenu";
 import { ThemeMenu } from "@/components/ThemeMenu";
 import { Button } from "@/components/ui/button";
+import { detectWailsDesktop, sniffMacOS } from "@/lib/wails";
 import { Window } from "@wailsio/runtime";
 import { MinusIcon, XIcon } from "lucide-react";
 import type React from "react";
@@ -12,16 +13,19 @@ import { useEffect, useState } from "react";
 
 const noDrag = { "--wails-draggable": "no-drag" } as React.CSSProperties;
 
-const hasRuntime = () => typeof window !== "undefined" && !!(window as unknown as { runtime?: unknown }).runtime;
-const sniffMacOS = () => /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
-
 const AppHeader: React.FC = () => {
   const [desktop, setDesktop] = useState(false);
   const [isMacOS, setIsMacOS] = useState(false);
 
   useEffect(() => {
-    setDesktop(hasRuntime());
+    let alive = true;
     setIsMacOS(sniffMacOS());
+    detectWailsDesktop().then((d) => {
+      if (alive) setDesktop(d);
+    });
+    return () => {
+      alive = false;
+    };
   }, []);
 
   return (

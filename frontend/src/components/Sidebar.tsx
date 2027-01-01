@@ -4,6 +4,7 @@ import TrafficLights from "@/components/TrafficLights";
 import { Button } from "@/components/ui/button";
 import { type Page, useNavigation } from "@/contexts/NavigationContext";
 import { cn } from "@/lib/utils";
+import { detectWailsDesktop, sniffMacOS } from "@/lib/wails";
 import {
   CoinsIcon,
   LayoutDashboardIcon,
@@ -73,20 +74,26 @@ function Brand({ className }: { className?: string }) {
   );
 }
 
-const hasRuntime = () =>
-  typeof window !== "undefined" && !!(window as unknown as { runtime?: unknown }).runtime;
-const sniffMacOS = () => /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
-
 const Sidebar: React.FC = () => {
   const { t } = useTranslation();
   const { currentPage, setCurrentPage } = useNavigation();
 
-  const [desktop] = useState(hasRuntime);
+  const [desktop, setDesktop] = useState(false);
   const [isMacOS, setIsMacOS] = useState(false);
   const [version, setVersion] = useState("dev");
   const [sidebarWidth, setSidebarWidth] = useState<number | null>(null);
   const rowRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const navRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    detectWailsDesktop().then((d) => {
+      if (alive) setDesktop(d);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   useEffect(() => {
     setIsMacOS(sniffMacOS() && desktop);
