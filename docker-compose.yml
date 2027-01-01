@@ -1,0 +1,84 @@
+# tee-node-loader — TEE 服务节点栈（tee-node + PCCS + 可选公网接入 agent）
+#
+# 推荐用法：单二进制部署（install 会写出本文件 + .env 并拉起容器）：
+#   ./tee-node-loader install --dir ~/node-stack
+#   cd ~/node-stack && ./tee-node-loader ui     # 监控面板 http://<host>:31000
+#
+# 纯 compose 用法（power user）：本文件 + .env 放同目录后 docker compose up -d。
+# 监控 UI 不再是容器服务，由 loader ui 以宿主进程提供（含一键接入网络）。
+#
+# 说明:
+#   - tee-node 需要硬件 SGX（/dev/sgx_enclave + /dev/sgx_provision 透传）。
+#     无 SGX 的机器用 `loader install --simulation`（自动移除 devices 段并置 OE_SIMULATION=1，见 README FAQ）。
+
+name: tee-node-loader
+
+services:
+  # ── TEE 子网节点（核心服务）──
+  tee-node:
+    image: wetee/tee-provider:${TEE_NODE_TAG:-2026-12-31-19_37}
+    container_name: tee-node-loader
+    restart: unless-stopped
+    stop_grace_period: 30s
+    volumes:
+      - ${DATA_DIR:-.}/token_chain_data:/token_chain_data
+    devices:
+      - /dev/sgx_enclave
+      - /dev/sgx_provision
+    environment:
+      CHAIN_ENV: ${CHAIN_ENV:-main}
+      # 容器内固定监听端口（宿主映射见 ports，改宿主端口不影响容器内）
+      SIDE_CHAIN_PORT: "30150"
+      GQL_PORT: "30152"
+      OE_SIMULATION: ${OE_SIMULATION:-}
+      SGX_VERIFY_SERVICE_URL: ${SGX_VERIFY_SERVICE_URL:-}
+      RELAY_FROM_BLOCK_84532: ${RELAY_FROM_BLOCK_84532:-}
+      NOTIFY_PUSH_SECRET: ${NOTIFY_PUSH_SECRET:-}
+      NOTIFY_ACTIVES_URL: ${NOTIFY_ACTIVES_URL:-}
+      LOCAL_TUNNEL_P2P_STUN: ${LOCAL_TUNNEL_P2P_STUN:-}
+      # 设置后 UI 可代理拉取节点日志（/api/logs，X-Log-Token 鉴权）；留空 = 端点关闭
+      LOG_API_TOKEN: ${LOG_API_TOKEN:-}
+    ports:
+      - "${P2P_PORT:-30150}:30150"     # CometBFT P2P
+      - "${RPC_PORT:-30151}:30151"     # CometBFT RPC（/status /net_info，UI 监控用）
+      - "${GQL_PORT:-30152}:30152"     # GraphQL /gql + /api/logs
+      - "${LOCAL_TUNNEL_PORT:-19000}:19000" # local_tunnel（nodeproxy agent raw 转发目标）
+
+  # ── SGX PCCS（Provisioning Certificate Caching Service，profile: pccs）──
+  # 宿主已有 PCCS（或不需要容器化 PCCS）时：.env 注释掉 COMPOSE_PROFILES 中的 pccs，
+  # 并把 UI 的 PCCS_URL 指向已有服务即可（仅监控、不起容器）。
+  # 默认为运营方发布镜像 wetee/pccs:250718；可用 PCCS_IMAGE 换成宿主已有/
+  # 自建镜像（构建方式见 README）。
+  pccs:
+    image: ${PCCS_IMAGE:-wetee/pccs:250718}
+    container_name: tee-node-loader-pccs
+    restart: unless-stopped
+    profiles: ["pccs"]
+    ports:
+      - "${PCCS_PORT:-8081}:8081"
+
+  # ── 公网接入 agent（nodeproxy sidecar，profile: agent，可选）──
+  # 把本节点接入 nodeproxy L7 转发网络（VPS server 中继/QUIC 隧道），使节点 API 可被公网访问。
+  # ⚠️ AGENT_IMAGE 需由运营方构建发布（tee-node/tools/proxy，见 README「agent 镜像」一节）。
+  # 证书放入 <DATA_DIR>/agent-certs/（默认 ./agent-certs/）/{ca.pem,agent-<NP_NODE_ID>.pem,agent-<NP_NODE_ID>.key}。
+  agent:
+    image: ${AGENT_IMAGE:-wetee/proxy-agent:latest}
+    container_name: tee-node-loader-agent
+    restart: unless-stopped
+    profiles: ["agent"]
+    volumes:
+      - ${DATA_DIR:-.}/agent-certs:/etc/nodeproxy:ro
+    environment:
+      NP_SERVER_URLS: ${NP_SERVER_URLS:-}          # 例: quic://47.82.181.251:7000,47.82.181.251:7000（UDP 为主 TCP 兜底）
+      NP_NODE_ID: ${NP_NODE_ID:-node-01}           # 须与 agent 证书 CN 及 server nodes[].id 一致
+      NP_LOCAL_TARGET: ${NP_LOCAL_TARGET:-tee-node:30152}
+      NP_FORWARD_TARGETS: ${NP_FORWARD_TARGETS:-tee-node:19000}
+      NP_CERT: /etc/nodeproxy/agent-${NP_NODE_ID:-node-01}.pem
+      NP_KEY: /etc/nodeproxy/agent-${NP_NODE_ID:-node-01}.key
+      NP_CA: /etc/nodeproxy/ca.pem
+    depends_on:
+      - tee-node
+
+# 监控 UI 不在此编排：由单二进制的 `loader ui` 子命令以宿主进程运行
+#（读同目录 .env 取默认端口/地址/token；一键接入直接调宿主 docker CLI，
+#  无需容器挂 docker.sock）。可选 `loader install --systemd` 常驻化。
