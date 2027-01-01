@@ -1,5 +1,6 @@
 import type { EnvCheckResult } from "@/api";
 import Logo from "@/components/Logo";
+import WindowControls from "@/components/WindowControls";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { AlertTriangleIcon, CheckCircle2Icon, XCircleIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -17,6 +18,8 @@ const EnvBlocked = ({ check }: EnvBlockedProps) => {
     // html/body 全局 overflow:hidden（无边框窗口壳），页面自带滚动容器；
     // m-auto：空间有余时居中，内容超出视口时自动退化为顶对齐并出现滚动条
     <div className="flex h-screen flex-col overflow-y-auto p-6">
+      {/* 无边框窗口：阻断页没有 AppHeader，自带最小化/关闭入口 */}
+      <WindowControls />
       <div className="m-auto flex w-full max-w-xl flex-col gap-5">
         {/* 品牌头（与初始化向导同一套视觉语言） */}
         <div className="flex items-center justify-center gap-3 text-white">

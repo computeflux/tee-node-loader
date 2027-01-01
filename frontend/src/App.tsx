@@ -1,6 +1,7 @@
 import { api, type EnvCheckResult, type SetupStatus } from "@/api";
 import EnvBlocked from "@/components/EnvBlocked";
 import Layout from "@/components/Layout";
+import WindowControls from "@/components/WindowControls";
 import PageRouter from "@/components/PageRouter";
 import Setup from "@/pages/Setup";
 import { ThemeProvider } from "@/components/theme-provider";
@@ -52,8 +53,10 @@ function AppRoot() {
 
   if (boot.state === "loading") {
     return (
-      // 启动加载态直接落在 body 的 sidebar 底色上（无卡片承载），文字用 sidebar-foreground 系
+      // 启动加载态直接落在 body 的 sidebar 底色上（无卡片承载），文字用 sidebar-foreground 系；
+      // 无边框窗口需自带最小化/关闭入口，否则加载期间无法关窗
       <div className="flex h-screen flex-col items-center justify-center gap-3 text-sidebar-foreground">
+        <WindowControls />
         <Spinner className="size-6" />
         <p className="text-sm text-sidebar-foreground/60">{t("common.loading")}</p>
       </div>

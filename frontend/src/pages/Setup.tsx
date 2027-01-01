@@ -8,6 +8,7 @@ import {
   api,
 } from "@/api";
 import Logo from "@/components/Logo";
+import WindowControls from "@/components/WindowControls";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -224,6 +225,8 @@ const Setup = ({ initial, onDone }: SetupProps) => {
     // html/body 全局 overflow:hidden（无边框窗口壳），页面自带滚动容器；
     // m-auto：空间有余时居中，内容超出视口时自动退化为顶对齐并出现滚动条（顶部不会被裁掉）
     <div className="flex h-screen flex-col overflow-y-auto p-6">
+      {/* 无边框窗口：向导页没有 AppHeader，自带最小化/关闭入口 */}
+      <WindowControls />
       <div className="m-auto flex w-full max-w-xl flex-col gap-5">
         {/* 品牌头（与控制台侧栏同一套视觉语言）：整块 text-white，右侧两行文字与 logo 标记同色；
             砖带扫描光束（与侧栏同一 @keyframes brand-scan，百分比行程自适应砖高） */}
