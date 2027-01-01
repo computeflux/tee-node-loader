@@ -216,6 +216,10 @@ func cmdInstall(args []string) error {
 			profiles = append(profiles, "agent")
 		}
 		content = setEnvLineAlways(content, "COMPOSE_PROFILES", strings.Join(profiles, ","))
+		// 「链上操作」owner 账户种子：生成随机值写入 .env（loader 用它签名 Subnet 合约交易）。
+		if seed := ui.GenOwnerSeed(); seed != "" {
+			content = setEnvLine(content, "OWNER_SEED", seed)
+		}
 		if werr := os.WriteFile(envPath, []byte(content), 0o600); werr != nil {
 			return werr
 		}
@@ -351,6 +355,7 @@ func cmdUI(args []string) error {
 	gql := fs.String("gql", "", "节点 GraphQL URL（默认 http://127.0.0.1:$GQL_PORT/gql）")
 	rpc := fs.String("rpc", "", "CometBFT RPC URL（默认 http://127.0.0.1:$RPC_PORT）")
 	pccsURL := fs.String("pccs-url", "", "PCCS 探测 URL（默认 .env PCCS_URL；compose 网络别名自动改写为 127.0.0.1）")
+	agentStatsURL := fs.String("agent-stats-url", "", "Agent 统计 URL（默认 http://127.0.0.1:$AGENT_STATS_PORT/stats）")
 	logToken := fs.String("log-token", "", "tee-node /api/logs 的 X-Log-Token（默认 .env LOG_API_TOKEN）")
 	genesisURL := fs.String("genesis-url", "", "GENESIS_URL（默认 .env）")
 	dataDir := fs.String("data-dir", "", "节点数据目录（磁盘统计/genesis 导入；默认 .env DATA_DIR 解析为绝对路径）")
@@ -358,7 +363,7 @@ func cmdUI(args []string) error {
 	fs.Parse(args)
 
 	cfg, err := resolveUIConfig(resolveStackDir(""), uiOverrides{
-		GQL: *gql, RPC: *rpc, PCCSURL: *pccsURL, LogToken: *logToken,
+		GQL: *gql, RPC: *rpc, PCCSURL: *pccsURL, AgentStatsURL: *agentStatsURL, LogToken: *logToken,
 		GenesisURL: *genesisURL, DataDir: *dataDir, ComposeDir: *composeDir,
 	})
 	if err != nil {

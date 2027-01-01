@@ -21,6 +21,7 @@ package ui
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -50,16 +51,17 @@ func SetAssets(f fs.FS) { staticAssets = f }
 // ── 配置（环境变量）──────────────────────────────────────────────
 
 var (
-	listenAddr = envOr("LISTEN_ADDR", ":8080")
-	nodeGQLURL = envOr("NODE_GQL_URL", "http://tee-node:30152/gql")
-	nodeRPCURL = envOr("NODE_RPC_URL", "http://tee-node:30151")
-	pccsURL    = strings.TrimSpace(os.Getenv("PCCS_URL"))
-	logToken   = os.Getenv("LOG_API_TOKEN")
-	dataDir    = envOr("DATA_DIR", ".")
-	composeDir = envOr("COMPOSE_DIR", "/compose")
-	dockerSock = envOr("DOCKER_SOCK", "/var/run/docker.sock")
-	genesisURL = strings.TrimSpace(os.Getenv("GENESIS_URL"))
-	stackName  = envOr("STACK_NAME", "tee-node-loader")
+	listenAddr    = envOr("LISTEN_ADDR", ":8080")
+	nodeGQLURL    = envOr("NODE_GQL_URL", "http://tee-node:30152/gql")
+	nodeRPCURL    = envOr("NODE_RPC_URL", "http://tee-node:30151")
+	pccsURL       = strings.TrimSpace(os.Getenv("PCCS_URL"))
+	agentStatsURL = strings.TrimSpace(os.Getenv("AGENT_STATS_URL"))
+	logToken      = os.Getenv("LOG_API_TOKEN")
+	dataDir       = envOr("DATA_DIR", ".")
+	composeDir    = envOr("COMPOSE_DIR", "/compose")
+	dockerSock    = envOr("DOCKER_SOCK", "/var/run/docker.sock")
+	genesisURL    = strings.TrimSpace(os.Getenv("GENESIS_URL"))
+	stackName     = envOr("STACK_NAME", "tee-node-loader")
 )
 
 func envOr(k, def string) string {
@@ -71,17 +73,18 @@ func envOr(k, def string) string {
 
 // Config UI 服务参数（零值字段回落到包级默认；CLI 入口经 Run 传入）。
 type Config struct {
-	ListenAddr string // 监听地址，如 ":31000"
-	NodeGQLURL string // tee-node GraphQL（/gql）
-	NodeRPCURL string // CometBFT RPC（/status /net_info）
-	PCCSURL    string // PCCS 探测地址（空 = 未配置）
-	LogToken   string // tee-node /api/logs 的 X-Log-Token（空 = 日志面板不可用）
-	DataDir    string // 节点数据目录（磁盘统计 + genesis 导入源）
-	ComposeDir string // compose 项目目录（一键接入 up 用）
-	DockerSock string // Docker Engine unix socket
-	GenesisURL string // genesis.json 下载地址（import 目录优先）
-	StackName  string // compose 容器名前缀过滤
-	Version    string // 应用版本（CLI -ldflags 注入 main.version；侧栏/仪表盘展示）
+	ListenAddr    string // 监听地址，如 ":31000"
+	NodeGQLURL    string // tee-node GraphQL（/gql）
+	NodeRPCURL    string // CometBFT RPC（/status /net_info）
+	PCCSURL       string // PCCS 探测地址（空 = 未配置）
+	AgentStatsURL string // Agent 统计端点 URL（默认 http://127.0.0.1:$AGENT_STATS_PORT/stats）
+	LogToken      string // tee-node /api/logs 的 X-Log-Token（空 = 日志面板不可用）
+	DataDir       string // 节点数据目录（磁盘统计 + genesis 导入源）
+	ComposeDir    string // compose 项目目录（一键接入 up 用）
+	DockerSock    string // Docker Engine unix socket
+	GenesisURL    string // genesis.json 下载地址（import 目录优先）
+	StackName     string // compose 容器名前缀过滤
+	Version       string // 应用版本（CLI -ldflags 注入 main.version；侧栏/仪表盘展示）
 }
 
 // appVersion 由 Config.Version 注入（缺省 dev）；随 /api/overview 下发给前端。
@@ -98,6 +101,7 @@ func Setup(c Config) {
 	set(&nodeGQLURL, c.NodeGQLURL)
 	set(&nodeRPCURL, c.NodeRPCURL)
 	set(&pccsURL, c.PCCSURL)
+	set(&agentStatsURL, c.AgentStatsURL)
 	set(&logToken, c.LogToken)
 	set(&dataDir, c.DataDir)
 	set(&composeDir, c.ComposeDir)
@@ -151,7 +155,7 @@ type SyncInfo struct {
 }
 
 type ContainerStats struct {
-	Name string `json:"name"` // 展示名（去栈前缀：(node)/pccs/agent）
+	Name string `json:"name"` // 展示名（去栈前缀：node/pccs/agent；主容器名即栈名，去前缀后为空 → node）
 	// ContainerName 真实 docker 容器名（每容器重启/停止/启动 /api/<action>?name= 用）
 	ContainerName string  `json:"container_name"`
 	State         string  `json:"state"` // running/exited/created…（仅 running 有资源统计，停止的也列出供面板提供「启动」入口）
@@ -423,7 +427,9 @@ func dataDiskUsage(path string) *DiskUsage {
 
 func fetchChain(c *http.Client) ChainInfo {
 	info := ChainInfo{}
-	q := `query { chain_overview(blockLimit: 6) { latest_height latest_time total_txs total_addresses blocks { height time num_txs } } validators }`
+	// blockLimit: 30 —— 交易数柱状图/最近区块表的初始窗口（resolver 上限 100；
+	// 前端另跨轮询累积至 120 块）
+	q := `query { chain_overview(blockLimit: 30) { latest_height latest_time total_txs total_addresses blocks { height time num_txs } } validators }`
 	var resp struct {
 		Data struct {
 			ChainOverview struct {
@@ -506,8 +512,14 @@ func fetchPccs() Probe {
 	if !p.Configured {
 		return p
 	}
+	// PCCS 探测专用 client：运营方镜像在 8081 提供 TLS（自签证书，QCNL 侧同样
+	// use_secure_cert=false），跳过证书校验——仅测可达性/延迟，不承担安全验证职责。
+	c := &http.Client{
+		Timeout:   4 * time.Second,
+		Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}},
+	}
 	start := time.Now()
-	resp, err := httpClient(4 * time.Second).Get(pccsURL)
+	resp, err := c.Get(pccsURL)
 	p.LatencyMs = time.Since(start).Milliseconds()
 	if err != nil {
 		p.Error = err.Error()
@@ -523,7 +535,22 @@ func fetchPccs() Probe {
 
 // ── /api/overview ────────────────────────────────────────────────
 
+// overviewCache 缓存 /api/overview 聚合结果（TTL 2s；过期先回旧值、后台单飞刷新）。
+// 聚合涉及 Docker stats（每容器一次，顺序）+ 节点 GQL + RPC + PCCS 探测，全跑一遍要几秒。
+var overviewCache = newTTLCache[Overview](2 * time.Second)
+
 func handleOverview(w http.ResponseWriter, r *http.Request) {
+	var ov Overview
+	if r.URL.Query().Get("fresh") == "1" {
+		ov = overviewCache.GetFresh(buildOverview) // 显式刷新：同步重新聚合
+	} else {
+		ov = overviewCache.Get(buildOverview)
+	}
+	ov.Now = time.Now() // 时间戳用当前时间，避免缓存值显得陈旧
+	writeJSON(w, ov)
+}
+
+func buildOverview() Overview {
 	ov := Overview{Now: time.Now(), PccsURL: pccsURL, Version: appVersion}
 	ov.Initialized = fileExists(filepath.Join(dataDir, "token_chain_data", "config", "genesis.json"))
 
@@ -558,7 +585,8 @@ func handleOverview(w http.ResponseWriter, r *http.Request) {
 			full := strings.TrimPrefix(ct.Names[0], "/")
 			name := strings.TrimPrefix(strings.TrimPrefix(full, stackName), "-")
 			if name == "" {
-				name = "(node)"
+				// 主节点容器名就是栈名（tee-node-loader），去前缀后为空 → 用 node
+				name = "node"
 			}
 			if ct.State != "running" {
 				// 停止的容器也列出（无资源统计）：否则停止后从面板消失、无法再启动
@@ -606,7 +634,7 @@ func handleOverview(w http.ResponseWriter, r *http.Request) {
 		ov.JoinedText = "运行中但暂无 peer（等待组网：检查 boot peers / 主链注册）"
 	}
 
-	writeJSON(w, ov)
+	return ov
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
@@ -635,6 +663,9 @@ func handleInit(w http.ResponseWriter, r *http.Request) {
 			return false
 		},
 	})
+	// 容器/配置可能已变，作废缓存
+	overviewCache.Invalidate()
+	subnetStatusCache.Invalidate()
 	writeJSON(w, res)
 }
 
@@ -749,6 +780,9 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("/api/restart", handleRestart)
 	mux.HandleFunc("/api/stop", handleStop)
 	mux.HandleFunc("/api/start", handleStart)
+	// Agent 页（公网接入 sidecar）：GET 聚合容器状态 + 隧道/流量统计；POST action=start|stop
+	mux.HandleFunc("/api/agent", handleAgentStatus)
+	mux.HandleFunc("/api/agent/action", handleAgentAction)
 	mux.HandleFunc("/api/logs", handleLogs)
 	// 启动基础环境检查（docker/compose、SGX 设备）：失败时前端阻断全部操作
 	mux.HandleFunc("/api/env-check", handleEnvCheck)
@@ -761,6 +795,9 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("/api/relay-balance", handleRelayBalance)
 	// 设置页：GET 读端口配置 / POST 保存并应用（写 .env → compose up -d → 监控目标就地切换）
 	mux.HandleFunc("/api/settings", handleSettings)
+	// 链上操作：代理到 tee-node /gql（带 X-Subnet-Ops-Token）。status 只读；op 按白名单派发 mutation。
+	mux.HandleFunc("/api/subnet/status", handleSubnetStatus)
+	mux.HandleFunc("/api/subnet/op", handleSubnetOp)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok")) })
 
 	if staticAssets != nil {

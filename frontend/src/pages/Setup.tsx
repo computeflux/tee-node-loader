@@ -1,4 +1,12 @@
-import { api, type AccountInfo, type AccountResult, type InitResult, type RelayBalance, type SetupPorts, type SetupStatus } from "@/api";
+import {
+  type AccountInfo,
+  type AccountResult,
+  type InitResult,
+  type RelayBalance,
+  type SetupPorts,
+  type SetupStatus,
+  api,
+} from "@/api";
 import Logo from "@/components/Logo";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -72,7 +80,13 @@ const Setup = ({ initial, onDone }: SetupProps) => {
     } catch (e) {
       setResult({
         ok: false,
-        steps: [{ name: t("common.error"), detail: e instanceof Error ? e.message : String(e), ok: false }],
+        steps: [
+          {
+            name: t("common.error"),
+            detail: e instanceof Error ? e.message : String(e),
+            ok: false,
+          },
+        ],
       });
     } finally {
       setSubmitting(false);
@@ -88,7 +102,13 @@ const Setup = ({ initial, onDone }: SetupProps) => {
     } catch (e) {
       setAccResult({
         ok: false,
-        steps: [{ name: t("common.error"), detail: e instanceof Error ? e.message : String(e), ok: false }],
+        steps: [
+          {
+            name: t("common.error"),
+            detail: e instanceof Error ? e.message : String(e),
+            ok: false,
+          },
+        ],
       });
     } finally {
       setAccLoading(false);
@@ -119,7 +139,13 @@ const Setup = ({ initial, onDone }: SetupProps) => {
     } catch (e) {
       setInitResult({
         ok: false,
-        steps: [{ name: t("common.error"), detail: e instanceof Error ? e.message : String(e), ok: false }],
+        steps: [
+          {
+            name: t("common.error"),
+            detail: e instanceof Error ? e.message : String(e),
+            ok: false,
+          },
+        ],
       });
     } finally {
       setStarting(false);
@@ -128,8 +154,12 @@ const Setup = ({ initial, onDone }: SetupProps) => {
 
   const stepRows = (r: InitResult) => (
     <>
-      {r.steps.map((s, i) => (
-        <div key={i} className="flex items-start gap-2 border-b border-dashed py-1.5 text-sm last:border-0">
+      {r.steps.map((s) => (
+        // 步骤名各阶段固定且不重复（nodeinit/handleSetup 逐个 add），作稳定键
+        <div
+          key={s.name}
+          className="flex items-start gap-2 border-b border-dashed py-1.5 text-sm last:border-0"
+        >
           {s.ok ? (
             <CheckCircle2Icon className="mt-0.5 size-4 shrink-0 text-success" />
           ) : (
@@ -138,7 +168,9 @@ const Setup = ({ initial, onDone }: SetupProps) => {
           <div className="min-w-0">
             <span className="font-medium">{s.name}</span>
             {s.detail ? (
-              <div className="text-xs break-all whitespace-pre-wrap text-muted-foreground">{s.detail}</div>
+              <div className="text-xs break-all whitespace-pre-wrap text-muted-foreground">
+                {s.detail}
+              </div>
             ) : null}
           </div>
         </div>
@@ -196,9 +228,7 @@ const Setup = ({ initial, onDone }: SetupProps) => {
         {/* 品牌头（与控制台侧栏同一套视觉语言）：整块 text-white，右侧两行文字与 logo 标记同色；
             砖带扫描光束（与侧栏同一 @keyframes brand-scan，百分比行程自适应砖高） */}
         <div className="flex items-center justify-center gap-3 text-white">
-          <span
-            className="relative flex size-20 shrink-0 items-center justify-center border border-sidebar-foreground/25 bg-stripes before:pointer-events-none before:absolute before:inset-x-0 before:top-0 before:h-px before:animate-[brand-scan_1.8s_ease-in-out_infinite_alternate] before:bg-[color-mix(in_oklab,var(--sidebar),white_40%)] before:shadow-[0_0_6px_color-mix(in_oklab,var(--sidebar-foreground)_28%,transparent)] before:content-['']"
-          >
+          <span className="relative flex size-20 shrink-0 items-center justify-center border border-sidebar-foreground/25 bg-stripes before:pointer-events-none before:absolute before:inset-x-0 before:top-0 before:h-px before:animate-[brand-scan_1.8s_ease-in-out_infinite_alternate] before:bg-[color-mix(in_oklab,var(--sidebar),white_40%)] before:shadow-[0_0_6px_color-mix(in_oklab,var(--sidebar-foreground)_28%,transparent)] before:content-['']">
             <Logo className="w-14" />
           </span>
           <div className="flex flex-col leading-[1.1]">
@@ -226,12 +256,16 @@ const Setup = ({ initial, onDone }: SetupProps) => {
               </span>
               <span
                 className={`text-xs whitespace-nowrap ${
-                  i === stageIdx ? "font-medium text-sidebar-foreground" : "text-sidebar-foreground/60"
+                  i === stageIdx
+                    ? "font-medium text-sidebar-foreground"
+                    : "text-sidebar-foreground/60"
                 }`}
               >
                 {t(`setup.stage.${s}`)}
               </span>
-              {i < STAGE_ORDER.length - 1 ? <span className="h-px flex-1 bg-sidebar-foreground/15" /> : null}
+              {i < STAGE_ORDER.length - 1 ? (
+                <span className="h-px flex-1 bg-sidebar-foreground/15" />
+              ) : null}
             </div>
           ))}
         </div>
@@ -285,7 +319,10 @@ const Setup = ({ initial, onDone }: SetupProps) => {
                   <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                     {PORT_FIELDS.map((f) => (
                       <div key={f.key} className="flex flex-col gap-1">
-                        <Label htmlFor={`setup-port-${f.key}`} className="text-xs font-normal text-muted-foreground">
+                        <Label
+                          htmlFor={`setup-port-${f.key}`}
+                          className="text-xs font-normal text-muted-foreground"
+                        >
                           {t(f.labelKey)}
                         </Label>
                         <Input
@@ -294,7 +331,9 @@ const Setup = ({ initial, onDone }: SetupProps) => {
                           min={1}
                           max={65535}
                           value={ports[f.key]}
-                          onChange={(e) => setPorts({ ...ports, [f.key]: Number(e.target.value) || 0 })}
+                          onChange={(e) =>
+                            setPorts({ ...ports, [f.key]: Number(e.target.value) || 0 })
+                          }
                           disabled={submitting || result?.ok}
                           className="h-8 font-mono text-xs tabular-nums"
                         />
@@ -305,7 +344,11 @@ const Setup = ({ initial, onDone }: SetupProps) => {
 
                 {/* 提交 / 结果 */}
                 {!result ? (
-                  <Button className="w-full" onClick={submit} disabled={submitting || !env || !anyAvailable}>
+                  <Button
+                    className="w-full"
+                    onClick={submit}
+                    disabled={submitting || !env || !anyAvailable}
+                  >
                     {submitting ? (
                       <>
                         <Spinner data-icon="inline-start" />
@@ -323,7 +366,12 @@ const Setup = ({ initial, onDone }: SetupProps) => {
                         {t("setup.nextAccount")}
                       </Button>
                     ) : (
-                      <Button variant="outline" className="w-full" onClick={() => setResult(null)} disabled={submitting}>
+                      <Button
+                        variant="outline"
+                        className="w-full"
+                        onClick={() => setResult(null)}
+                        disabled={submitting}
+                      >
                         {t("setup.retry")}
                       </Button>
                     )}
@@ -361,7 +409,10 @@ const Setup = ({ initial, onDone }: SetupProps) => {
                           {identityRow(t("setup.relayAccount"), info.ed25519)}
                           {identityRow(t("setup.validatorAddress"), info.validator)}
                           {identityRow(t("setup.ethAddress"), info.eth)}
-                          {identityRow(t("setup.chainEnv"), [info.chain_env, info.network_label].filter(Boolean).join(" · "))}
+                          {identityRow(
+                            t("setup.chainEnv"),
+                            [info.chain_env, info.network_label].filter(Boolean).join(" · "),
+                          )}
                         </div>
 
                         {/* 中继链余额：轮询 on-chain free 余额，充值到账自动刷新；门槛未达到时禁用下一步 */}
@@ -388,7 +439,9 @@ const Setup = ({ initial, onDone }: SetupProps) => {
                                   : relayBal.balance_raw === "0"
                                     ? t("setup.balanceZero")
                                     : !relayBal.sufficient
-                                      ? t("setup.balanceInsufficient", { min: relayBal.min_formatted ?? "" })
+                                      ? t("setup.balanceInsufficient", {
+                                          min: relayBal.min_formatted ?? "",
+                                        })
                                       : t("setup.balanceOk", { network: relayBal.network ?? "" })}
                             </span>
                           </div>
@@ -398,9 +451,13 @@ const Setup = ({ initial, onDone }: SetupProps) => {
                         <div className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm">
                           <AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-warning" />
                           <div className="flex flex-col gap-1 text-xs">
-                            <span className="text-sm font-medium text-warning">{t("setup.topupRequired")}</span>
+                            <span className="text-sm font-medium text-warning">
+                              {t("setup.topupRequired")}
+                            </span>
                             <span className="text-muted-foreground">
-                              {t("setup.topupHint", { chain: info.network_label || info.chain_env || "" })}
+                              {t("setup.topupHint", {
+                                chain: info.network_label || info.chain_env || "",
+                              })}
                             </span>
                           </div>
                         </div>
@@ -414,7 +471,12 @@ const Setup = ({ initial, onDone }: SetupProps) => {
                         </Button>
                       </>
                     ) : (
-                      <Button variant="outline" className="w-full" onClick={initAccount} disabled={accLoading}>
+                      <Button
+                        variant="outline"
+                        className="w-full"
+                        onClick={initAccount}
+                        disabled={accLoading}
+                      >
                         {t("setup.retry")}
                       </Button>
                     )}
@@ -492,7 +554,11 @@ const CopyValue = ({ value }: { value: string }) => {
         aria-label={t("setup.copy")}
         onClick={copy}
       >
-        {copied ? <CheckIcon className="size-3.5 text-success" /> : <CopyIcon className="size-3.5" />}
+        {copied ? (
+          <CheckIcon className="size-3.5 text-success" />
+        ) : (
+          <CopyIcon className="size-3.5" />
+        )}
       </Button>
     </div>
   );

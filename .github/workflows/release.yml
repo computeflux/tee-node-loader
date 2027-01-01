@@ -1,0 +1,156 @@
+name: Release
+
+# tee-node-loader 自动构建发布（仅 Linux——本程序只在 Linux/Ubuntu 使用）：
+#   - linux 服务端二进制（GUI 与 serve 无头模式为同一文件，无构建标签区分）
+#   - Ubuntu .deb 安装包（仅 amd64 / x86_64）
+#
+# 触发方式:
+#  1. push v* tag（推荐）: git tag vX.Y.Z && git push origin vX.Y.Z
+#  2. 手动: Actions → Release → Run workflow（版本号回落 git describe）
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  # ── Linux x86_64（amd64）构建 ────────────────────────────
+  build:
+    name: Build linux amd64
+    runs-on: ubuntu-latest
+    env:
+      ARCH: amd64
+      VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # 版本号回落 git describe --tags
+
+      # ── wails v3 Linux 构建依赖（CGO + GTK4/WebKitGTK 开发库）──
+      # GUI 与 serve 同一二进制，serve 模式链接期同样需要这些库。
+      - name: 安装 Linux 构建依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libgtk-4-dev \
+            libwebkitgtk-6.0-dev \
+            libsoup-3.0-dev \
+            libglib2.0-dev \
+            libadwaita-1-dev \
+            pkg-config
+          # 验证 wails 需要的全部 pkg-config 库可用（缺失会在此报错）
+          pkg-config --cflags gtk4 webkitgtk-6.0 libsoup-3.0 gio-unix-2.0 glib-2.0
+
+      - name: 设置 Go 环境
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache: true # 缓存 Go module 下载
+
+      # Go 编译缓存（wails 编译产物大，加速最明显）
+      - name: 缓存 Go 编译产物
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/go-build
+          key: ${{ runner.os }}-go-build-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-go-build-
+
+      - name: 计算版本号
+        id: ver
+        shell: bash
+        run: |
+          V="${VERSION}"
+          # 手动触发回落：scripts/.version（bump_version.sh 维护）→ git describe
+          if [ -z "$V" ]; then V="$(cat scripts/.version 2>/dev/null | tr -d '[:space:]')"; fi
+          if [ -z "$V" ]; then V="$(git describe --tags --always 2>/dev/null || echo dev)"; fi
+          echo "ver=${V#v}" >> "$GITHUB_OUTPUT"
+
+      - name: 缓存前端依赖
+        uses: actions/cache@v4
+        with:
+          path: frontend/node_modules
+          key: ${{ runner.os }}-npm-${{ hashFiles('frontend/package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-npm-
+
+      - name: 安装前端依赖
+        working-directory: frontend
+        run: npm install --no-audit --no-fund
+
+      - name: 构建前端（go:embed all:frontend/dist 内嵌）
+        working-directory: frontend
+        run: npm run build
+
+      # ── Linux 二进制（服务端产物即此文件：./tee-node-loader-linux-<arch> serve）──
+      - name: 构建 Linux 二进制
+        run: |
+          mkdir -p bin
+          CGO_ENABLED=1 go build -trimpath \
+            -ldflags "-s -w -X main.version=${{ steps.ver.outputs.ver }}" \
+            -o "bin/tee-node-loader-linux-${ARCH}" .
+
+      - name: 打包 deb 安装包
+        run: ./scripts/package_deb.sh "bin/tee-node-loader-linux-${ARCH}" "${{ steps.ver.outputs.ver }}" build "${ARCH}"
+
+      - name: 生成平台 SHA256SUMS
+        shell: bash
+        working-directory: bin
+        run: |
+          rm -f SHA256SUMS
+          sha256sum "tee-node-loader-linux-${ARCH}" > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: asset-linux-amd64
+          path: |
+            bin/
+            build/*.deb
+          retention-days: 1
+
+  # ── 汇总产物，发布 GitHub Release ──────────────────
+  release:
+    name: Publish Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 确定版本号
+        id: version
+        shell: bash
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            VER="${{ github.ref_name }}"
+          else
+            VER="$(cat scripts/.version 2>/dev/null | tr -d '[:space:]')"
+            if [ -z "$VER" ]; then VER="$(git describe --tags --always 2>/dev/null || echo dev)"; fi
+          fi
+          VER="${VER#v}"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VER" >> "$GITHUB_OUTPUT"
+
+      - name: 下载构建产物
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-assets
+          merge-multiple: true
+
+      - name: 收集资产并发布 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p release-assets
+          # 排除各平台自带的 SHA256SUMS（publish_release.sh 会对全部资产重算一份总的）
+          find dist-assets -type f ! -name "SHA256SUMS" -exec cp {} release-assets/ \;
+          echo "==> 资产清单:"
+          ls -la release-assets/
+          ./scripts/publish_release.sh release-assets "${{ steps.version.outputs.tag }}" \
+            "computeflux/tee-node-loader" "$GH_TOKEN"

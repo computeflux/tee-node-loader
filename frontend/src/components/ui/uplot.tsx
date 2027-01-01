@@ -6,6 +6,8 @@ import { cn } from "@/lib/utils";
 interface UPlotChartProps {
   data: UPlot.AlignedData;
   className?: string;
+  /** "area" = 时间序列面积图（默认）；"bars" = 数值 x 轴柱状图（每柱 [x, x+w] 两点 + NaN 分隔） */
+  variant?: "area" | "bars";
 }
 
 /** Resolve any CSS color syntax (oklch, hex, named…) to sRGB bytes with a 1×1 canvas probe. */
@@ -56,7 +58,7 @@ function useThemeEpoch(): number {
   return epoch;
 }
 
-export function UPlotChart({ data, className }: UPlotChartProps) {
+export function UPlotChart({ data, className, variant = "area" }: UPlotChartProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const uplotRef = useRef<UPlot | null>(null);
   const dataRef = useRef(data);
@@ -73,6 +75,7 @@ export function UPlotChart({ data, className }: UPlotChartProps) {
     // 面积图样式沿用 shadcn showcase（描边 + 0.28 平涂填充），但颜色读 --primary：
     // 图表随主题/Slack palette 联动（--chart-1 不随 palette 变化，各 palette 块未重定义）。
     const [r, g, b] = readToken("--primary", [0, 0, 0]);
+    const isBars = variant === "bars";
 
     const opts: UPlot.Options = {
       width: Math.max(container.clientWidth, 100),
@@ -82,21 +85,35 @@ export function UPlotChart({ data, className }: UPlotChartProps) {
       select: { show: false } as UPlot.Select,
       legend: { show: false },
       scales: {
-        x: { time: true },
+        x: { time: !isBars }, // bars：数值轴（如区块高度）；area：时间轴
         y: {
-          range: (_u, _min, max) => [0, max > 0 ? max * 1.12 : 1],
+          range: isBars
+            ? (_u, _min, max) => [0, Math.max(1, Math.ceil(max * 1.15))] // 整数计数：向上取整留顶空
+            : (_u, _min, max) => [0, max > 0 ? max * 1.12 : 1],
         },
       },
       axes: [{ show: false }, { show: false }],
       series: [
-        { label: "Time", value: () => "" },
-        {
-          label: "Requests",
-          stroke: `rgb(${r}, ${g}, ${b})`,
-          fill: `rgba(${r}, ${g}, ${b}, 0.28)`,
-          width: 1.5,
-          points: { show: false },
-        },
+        { label: "X", value: () => "" },
+        isBars
+          ? {
+              label: "Txs",
+              // uPlot ≥1.6 原生柱状路径构建器：每个数据点自动画一柱（无需 NaN 分隔）。
+              // size=[宽度因子, max, min]；align=0 居中；radius=[柱顶圆角因子, 基座]。
+              // d.ts 把 bars 标为可选工厂，用可选调用（1.6.32 实测必在；缺失时退化线性渲染不致崩）。
+              paths: UPlot.paths.bars?.({ size: [0.72], align: 0, radius: [0.15, 0] }),
+              stroke: `rgb(${r}, ${g}, ${b})`,
+              fill: `rgba(${r}, ${g}, ${b}, 0.5)`,
+              width: 1,
+              points: { show: false },
+            }
+          : {
+              label: "Requests",
+              stroke: `rgb(${r}, ${g}, ${b})`,
+              fill: `rgba(${r}, ${g}, ${b}, 0.28)`,
+              width: 1.5,
+              points: { show: false },
+            },
       ],
       padding: [0, 0, 0, 0],
     };
@@ -131,7 +148,7 @@ export function UPlotChart({ data, className }: UPlotChartProps) {
       uplotRef.current?.destroy();
       uplotRef.current = null;
     };
-  }, [themeEpoch]);
+  }, [themeEpoch, variant]);
 
   useEffect(() => {
     if (uplotRef.current) {

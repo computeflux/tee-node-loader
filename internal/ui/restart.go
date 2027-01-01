@@ -68,6 +68,8 @@ func makeContainerHandler(action, verb string, requireRunning bool) http.Handler
 			writeJSON(w, containerOpResult{Error: fmt.Sprintf("%s %s 失败: %v", verb, name, perr)})
 			return
 		}
+		// 容器状态已变，作废 overview 缓存（下次请求同步重新聚合）
+		overviewCache.Invalidate()
 		writeJSON(w, containerOpResult{OK: true, Name: name})
 	}
 }

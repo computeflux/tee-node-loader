@@ -44,13 +44,14 @@ func resolveStackDir(flagVal string) string {
 
 // uiOverrides 命令行显式覆盖项（空 = 回落 stack 目录 .env / 内置默认）。
 type uiOverrides struct {
-	GQL        string
-	RPC        string
-	PCCSURL    string
-	LogToken   string
-	GenesisURL string
-	DataDir    string
-	ComposeDir string
+	GQL           string
+	RPC           string
+	PCCSURL       string
+	AgentStatsURL string
+	LogToken      string
+	GenesisURL    string
+	DataDir       string
+	ComposeDir    string
 }
 
 // resolveUIConfig 解析面板配置（优先级：显式覆盖 > .env > 内置默认）。
@@ -103,6 +104,10 @@ func resolveUIConfig(dir string, ov uiOverrides) (ui.Config, error) {
 		NodeGQLURL: firstNonEmpty(ov.GQL, fmt.Sprintf("http://127.0.0.1:%s/gql", get("GQL_PORT", "30152"))),
 		NodeRPCURL: firstNonEmpty(ov.RPC, fmt.Sprintf("http://127.0.0.1:%s", get("RPC_PORT", "30151"))),
 		PCCSURL:    pccs,
+		// Agent 统计端点：宿主侧访问 = agent 容器发布到回环的端口（compose 仅以
+		// 127.0.0.1 发布 AGENT_STATS_PORT → 容器 9601）
+		AgentStatsURL: firstNonEmpty(ov.AgentStatsURL, get("AGENT_STATS_URL", ""),
+			fmt.Sprintf("http://127.0.0.1:%s/stats", get("AGENT_STATS_PORT", "9601"))),
 		LogToken:   firstNonEmpty(ov.LogToken, get("LOG_API_TOKEN", "")),
 		DataDir:    dataDir,
 		ComposeDir: composeDir,
@@ -124,6 +129,7 @@ func runGUI(args []string) error {
 	gql := fs.String("gql", "", "节点 GraphQL URL（默认 http://127.0.0.1:$GQL_PORT/gql）")
 	rpc := fs.String("rpc", "", "CometBFT RPC URL（默认 http://127.0.0.1:$RPC_PORT）")
 	pccsURL := fs.String("pccs-url", "", "PCCS 探测 URL（默认 .env PCCS_URL）")
+	agentStatsURL := fs.String("agent-stats-url", "", "Agent 统计 URL（默认 http://127.0.0.1:$AGENT_STATS_PORT/stats）")
 	logToken := fs.String("log-token", "", "tee-node /api/logs 的 X-Log-Token（默认 .env LOG_API_TOKEN）")
 	genesisURL := fs.String("genesis-url", "", "GENESIS_URL（默认 .env）")
 	dataDir := fs.String("data-dir", "", "节点数据目录（磁盘统计/genesis 导入；默认 .env DATA_DIR）")
@@ -131,7 +137,7 @@ func runGUI(args []string) error {
 	fs.Parse(args)
 
 	cfg, err := resolveUIConfig(resolveStackDir(""), uiOverrides{
-		GQL: *gql, RPC: *rpc, PCCSURL: *pccsURL, LogToken: *logToken,
+		GQL: *gql, RPC: *rpc, PCCSURL: *pccsURL, AgentStatsURL: *agentStatsURL, LogToken: *logToken,
 		GenesisURL: *genesisURL, DataDir: *dataDir, ComposeDir: *composeDir,
 	})
 	if err != nil {

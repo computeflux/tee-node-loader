@@ -175,6 +175,9 @@ func saveSettings(w http.ResponseWriter, r *http.Request) {
 
 	// 5. 成功后面板监控目标就地切换（否则轮询仍打旧端口，全线飘红）
 	retargetPorts(newP)
+	// 目标地址已变，作废缓存（下次请求重新聚合/查链）
+	overviewCache.Invalidate()
+	subnetStatusCache.Invalidate()
 	writeJSON(w, settingsResult{OK: true, Ports: &newP, Detail: truncate(strings.TrimSpace(out), 300)})
 }
 

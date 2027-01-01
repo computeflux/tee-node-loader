@@ -47,6 +47,25 @@ func SS58Decode(address string) (uint16, []byte, error) {
 	return ident, data[prefixLen : len(data)-checksumLen], nil
 }
 
+// SS58Encode 把公钥编码为 SS58 checksum 地址（format=42 为通用子网前缀）。
+// 移植自 tee-node pkg/crypto/key_ss58.go（算法同 paritytech/substrate）。
+func SS58Encode(pubkey []byte, format uint16) string {
+	ident := format & 0b0011_1111_1111_1111
+	var prefix []byte
+	if ident <= 63 {
+		prefix = []byte{uint8(ident)}
+	} else if ident <= 16_383 {
+		first := uint8(ident&0b0000_0000_1111_1100) >> 2
+		second := uint8(ident>>8) | uint8(ident&0b0000_0000_0000_0011)<<6
+		prefix = []byte{first | 0b01000000, second}
+	} else {
+		panic("unreachable: masked out the upper two bits")
+	}
+	body := append(prefix, pubkey...)
+	hash := ss58Hash(body)
+	return base58.Encode(append(body, hash[:2]...))
+}
+
 func ss58Hash(data []byte) [64]byte {
 	return blake2b.Sum512(append([]byte("SS58PRE"), data...))
 }

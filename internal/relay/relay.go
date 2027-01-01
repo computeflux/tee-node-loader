@@ -27,9 +27,11 @@ import (
 // DefaultDecimals 原生代币精度：Paseo / Asset Hub 系为 12，本地自建链默认沿用。
 const DefaultDecimals = 12
 
-// initTimeout 连接 + metadata 拉取的超时兜底：ink.go InitClient 不接受 context，
+// initTimeout 连接 + metadata 拉取的超时兑底：ink.go InitClient 不接受 context，
 // RPC 不可达时可能长时间阻塞，用它防止轮询接口被挂死。
-const initTimeout = 20 * time.Second
+// 公共 RPC（如 Paseo dwellir）冷连接 + 拉全量 metadata 可能超过 20s，给到 60s；
+// 仅影响首次建连/故障切换，成功客户端永久缓存，后续查询不再受此超时约束。
+const initTimeout = 60 * time.Second
 
 // EnvConfig 某 CHAIN_ENV 的内置中继链接入配置。
 type EnvConfig struct {
@@ -88,6 +90,9 @@ var (
 	clientMu sync.Mutex
 	clients  = map[string]*chain.ChainClient{}
 )
+
+// Client 返回缓存的 ChainClient（供其他包如 internal/subnet 复用连接池/自愈）。
+func Client(urls []string) (*chain.ChainClient, error) { return getClient(urls) }
 
 func getClient(urls []string) (*chain.ChainClient, error) {
 	key := strings.Join(urls, "|")
@@ -198,6 +203,9 @@ func ParseMinBalance(s string, decimals int) *big.Int {
 	ceil := new(big.Int).Add(num, new(big.Int).Sub(den, big.NewInt(1)))
 	return new(big.Int).Div(ceil, den)
 }
+
+// FormatUnits 原始单位 → 带 decimals 精度的展示值（尾部零去掉）。导出供 internal/subnet 复用。
+func FormatUnits(v *big.Int, decimals int) string { return formatUnits(v, decimals) }
 
 // formatUnits 原始单位 → 带 decimals 精度的展示值（尾部零去掉）。
 func formatUnits(v *big.Int, decimals int) string {

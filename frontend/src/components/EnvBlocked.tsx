@@ -1,8 +1,8 @@
+import type { EnvCheckResult } from "@/api";
 import Logo from "@/components/Logo";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { AlertTriangleIcon, CheckCircle2Icon, XCircleIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import type { EnvCheckResult } from "@/api";
 
 interface EnvBlockedProps {
   check: EnvCheckResult;
@@ -20,9 +20,7 @@ const EnvBlocked = ({ check }: EnvBlockedProps) => {
       <div className="m-auto flex w-full max-w-xl flex-col gap-5">
         {/* 品牌头（与初始化向导同一套视觉语言） */}
         <div className="flex items-center justify-center gap-3 text-white">
-          <span
-            className="relative flex size-20 shrink-0 items-center justify-center border border-sidebar-foreground/25 bg-stripes before:pointer-events-none before:absolute before:inset-x-0 before:top-0 before:h-px before:animate-[brand-scan_1.8s_ease-in-out_infinite_alternate] before:bg-[color-mix(in_oklab,var(--sidebar),white_40%)] before:shadow-[0_0_6px_color-mix(in_oklab,var(--sidebar-foreground)_28%,transparent)] before:content-['']"
-          >
+          <span className="relative flex size-20 shrink-0 items-center justify-center border border-sidebar-foreground/25 bg-stripes before:pointer-events-none before:absolute before:inset-x-0 before:top-0 before:h-px before:animate-[brand-scan_1.8s_ease-in-out_infinite_alternate] before:bg-[color-mix(in_oklab,var(--sidebar),white_40%)] before:shadow-[0_0_6px_color-mix(in_oklab,var(--sidebar-foreground)_28%,transparent)] before:content-['']">
             <Logo className="w-14" />
           </span>
           <div className="flex flex-col leading-[1.1]">
@@ -40,17 +38,25 @@ const EnvBlocked = ({ check }: EnvBlockedProps) => {
             <CardDescription>{t("envBlocked.subtitle")}</CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-1">
-            {check.items.map((it, i) => (
-              <div key={i} className="flex items-start gap-2 border-b border-dashed py-1.5 text-sm last:border-0">
+            {check.items.map((it) => (
+              // 检查项 name 固定且互不重复（prereq RunBase/Run 每项一个名字），作稳定键
+              <div
+                key={it.name}
+                className="flex items-start gap-2 border-b border-dashed py-1.5 text-sm last:border-0"
+              >
                 {it.ok ? (
                   <CheckCircle2Icon className="mt-0.5 size-4 shrink-0 text-success" />
                 ) : (
                   <XCircleIcon className="mt-0.5 size-4 shrink-0 text-destructive" />
                 )}
                 <div className="min-w-0">
-                  <span className={it.ok ? "font-medium" : "font-medium text-destructive"}>{it.name}</span>
+                  <span className={it.ok ? "font-medium" : "font-medium text-destructive"}>
+                    {it.name}
+                  </span>
                   {it.detail ? (
-                    <div className="text-xs break-all whitespace-pre-wrap text-muted-foreground">{it.detail}</div>
+                    <div className="text-xs break-all whitespace-pre-wrap text-muted-foreground">
+                      {it.detail}
+                    </div>
                   ) : null}
                 </div>
               </div>

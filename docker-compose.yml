@@ -25,6 +25,9 @@ services:
     devices:
       - /dev/sgx_enclave
       - /dev/sgx_provision
+    extra_hosts:
+      # 容器内通过 host.docker.internal 访问宿主服务（如宿主已有 PCCS，配 PCCS_NODE_URL 用）
+      - "host.docker.internal:host-gateway"
     environment:
       CHAIN_ENV: ${CHAIN_ENV:-main}
       # 容器内固定监听端口（宿主映射见 ports，改宿主端口不影响容器内）
@@ -32,6 +35,14 @@ services:
       GQL_PORT: "30152"
       OE_SIMULATION: ${OE_SIMULATION:-}
       SGX_VERIFY_SERVICE_URL: ${SGX_VERIFY_SERVICE_URL:-}
+      # 容器内可见的 QCNL PCCS 地址（场景②：compose 内部网络）：tee-node 镜像入口
+      # （hack/docker-entrypoint.sh）启动时据此重写 /etc/sgx_default_qcnl.conf。
+      # 默认 = 本栈 pccs 服务的网络别名。⚠️ wetee/pccs 在 8081 提供 **TLS**（自签证书），
+      # 故用 https，且 QCNL 的 use_secure_cert 保持 false；宿主已有/外部 PCCS 时在 .env
+      # 设 PCCS_NODE_URL=<容器内可达地址>。注意与 .env 的 PCCS_URL（仅宿主侧面板
+      # 探测用，别名 pccs 会被 loader 自动改写为 127.0.0.1:PCCS_PORT）区分。
+      # ⚠️ 需 tee-node 镜像 ≥ 入口脚本落地后的构建（旧镜像无此机制）。
+      PCCS_URL: ${PCCS_NODE_URL:-https://pccs:8081/sgx/certification/v4/}
       RELAY_FROM_BLOCK_84532: ${RELAY_FROM_BLOCK_84532:-}
       NOTIFY_PUSH_SECRET: ${NOTIFY_PUSH_SECRET:-}
       NOTIFY_ACTIVES_URL: ${NOTIFY_ACTIVES_URL:-}
@@ -69,13 +80,26 @@ services:
     volumes:
       - ${DATA_DIR:-.}/agent-certs:/etc/nodeproxy:ro
     environment:
-      NP_SERVER_URLS: ${NP_SERVER_URLS:-}          # 例: quic://47.82.181.251:7000,47.82.181.251:7000（UDP 为主 TCP 兜底）
+      # 隧道地址默认写死为生产 VPS（QUIC 为主 + TCP 兜底，与 server.yaml 的
+      # tunnel_listen/tunnel_udp_listen :7000 对应）；.env 可覆盖（换 VPS/端口时用）
+      NP_SERVER_URLS: ${NP_SERVER_URLS:-quic://api.computeflux.ai:7000,api.computeflux.ai:7000}
       NP_NODE_ID: ${NP_NODE_ID:-node-01}           # 须与 agent 证书 CN 及 server nodes[].id 一致
       NP_LOCAL_TARGET: ${NP_LOCAL_TARGET:-tee-node:30152}
       NP_FORWARD_TARGETS: ${NP_FORWARD_TARGETS:-tee-node:19000}
       NP_CERT: /etc/nodeproxy/agent-${NP_NODE_ID:-node-01}.pem
       NP_KEY: /etc/nodeproxy/agent-${NP_NODE_ID:-node-01}.key
       NP_CA: /etc/nodeproxy/ca.pem
+      # 统计端点（面板 Agent 页拉取：隧道状态/连接数/流量字节）。容器内绑全部
+      # 接口，宿主侧经 ports 仅以回环发布；compose 注入，.env 无需设置。
+      NP_STATS_ADDR: ":9601"
+    ports:
+      - "127.0.0.1:${AGENT_STATS_PORT:-9601}:9601" # /stats 回环发布（Agent 页轮询）
+    # QUIC 隧道需要大 UDP 缓冲（quic-go 期望 ~7MB）：net.core.rmem/wmem_max 在本内核
+    # 非按网络命名空间隔离，容器内无法设置——需宿主级 sysctl，见 .env.example / README。
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
     depends_on:
       - tee-node
 

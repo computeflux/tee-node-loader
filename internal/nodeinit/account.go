@@ -38,11 +38,36 @@ const (
 // AccountInfo 节点身份 + 充值门控信息。
 type AccountInfo struct {
 	Ed25519      string `json:"ed25519"`                 // 中继链账户 SS58（充值到此）
+	P2PKey       string `json:"p2p_key,omitempty"`       // P2P 身份密钥 SS58
 	Validator    string `json:"validator,omitempty"`     // 子网验证者地址（HEX40）
 	ETH          string `json:"eth,omitempty"`           // ETH 格式地址
 	BLS          string `json:"bls,omitempty"`           // BLS12381 公钥（hex）
 	ChainEnv     string `json:"chain_env,omitempty"`     // .env CHAIN_ENV
 	NetworkLabel string `json:"network_label,omitempty"` // 该环境的中继链显示名
+}
+
+// MarkerInfo 账户初始化标记（数据根目录 .account-init-done）的 JSON 结构，
+// 供链上操作（secret_register 需要 validator_id/p2p_id/bls）在重启后读取节点身份。
+type MarkerInfo struct {
+	Ed25519   string `json:"ed25519"`
+	P2PKey    string `json:"p2p_key"`
+	BLS       string `json:"bls"`
+	Validator string `json:"validator"`
+	At        string `json:"at"`
+}
+
+// ReadMarker 读取数据目录下的账户初始化标记；缺失/损坏时 ok=false。
+func ReadMarker(dataDir string) (MarkerInfo, bool) {
+	p := filepath.Join(dataDir, MarkerName)
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return MarkerInfo{}, false
+	}
+	var m MarkerInfo
+	if json.Unmarshal(b, &m) != nil || m.Ed25519 == "" {
+		return MarkerInfo{}, false
+	}
+	return m, true
 }
 
 // AccountResult 账户初始化结果（steps/hint 与 nodeinit.Result 同构，便于 UI 复用）。
@@ -102,6 +127,7 @@ func AccountBootstrap(ctx context.Context, o Opts) AccountResult {
 
 	if id, ok := parseAccountIdentity(out); ok {
 		info.Ed25519 = id.Ed25519
+		info.P2PKey = id.P2PKey
 		info.Validator = id.ValidatorAddress
 		info.ETH = id.EthAddress
 		info.BLS = id.BLS12381
@@ -136,11 +162,21 @@ func parseAccountIdentity(out string) (*teeAccountIdentity, bool) {
 	return &id, true
 }
 
-// writeMarker 在数据根目录写账户初始化标记（JSON：提取到的 Ed25519 + 时间）。
+// writeMarker 在数据根目录写账户初始化标记（节点身份 + 时间），供链上操作读取。
 func writeMarker(o Opts, info AccountInfo) {
 	p := filepath.Join(o.dataDir(), MarkerName)
-	data := fmt.Sprintf("{\"ed25519\":%q,\"at\":%q}\n", info.Ed25519, time.Now().Format(time.RFC3339))
-	_ = os.WriteFile(p, []byte(data), 0o644)
+	m := MarkerInfo{
+		Ed25519:   info.Ed25519,
+		P2PKey:    info.P2PKey,
+		BLS:       info.BLS,
+		Validator: info.Validator,
+		At:        time.Now().Format(time.RFC3339),
+	}
+	data, err := json.Marshal(m)
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(p, append(data, '\n'), 0o644)
 }
 
 // shortAddr 压缩展示用地址（前 8 + … + 后 6）。

@@ -13,7 +13,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { parseAnsi } from "@/lib/ansi";
 import { RefreshCwIcon } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 const WINDOWS: { mins: number; labelKey: string }[] = [
@@ -37,7 +37,7 @@ const NodeLogs = () => {
   // ANSI 颜色/修饰解析（docker 日志带 tee-node 的彩色转义码）；仅在日志文本变化时重解析
   const segments = useMemo(() => parseAnsi(out), [out]);
 
-  const load = async () => {
+  const load = useCallback(async () => {
     setLoading(true);
     setErr("");
     try {
@@ -69,20 +69,19 @@ const NodeLogs = () => {
         if (el) el.scrollTop = el.scrollHeight;
       });
     }
-  };
+    // load 依赖窗口大小与文案：windowMins 变化 → load 标识变化 → 定时器重建（与原行为一致）
+  }, [windowMins, t]);
 
   useEffect(() => {
     if (!auto) return;
     void load();
     const id = setInterval(load, 30_000);
     return () => clearInterval(id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [auto, windowMins]);
+  }, [auto, load]);
 
   return (
     <Page>
       <PageHeader title={t("nodeLogs.title")} description={t("nodeLogs.description")}>
-
         <Select value={String(windowMins)} onValueChange={(v) => setWindowMins(Number(v))}>
           <SelectTrigger className="w-36" aria-label={t("nodeLogs.window")}>
             <SelectValue />
@@ -95,10 +94,13 @@ const NodeLogs = () => {
             ))}
           </SelectContent>
         </Select>
-        <label className="flex cursor-pointer items-center gap-2 text-sm text-muted-foreground">
-          <Switch checked={auto} onCheckedChange={setAuto} />
-          {t("nodeLogs.auto")}
-        </label>
+        <span className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Switch id="node-logs-auto" checked={auto} onCheckedChange={setAuto} />
+          {/* label 显式关联 Switch（button 型控件），点文字也能开关 */}
+          <label htmlFor="node-logs-auto" className="cursor-pointer">
+            {t("nodeLogs.auto")}
+          </label>
+        </span>
         <Button variant="outline" size="sm" onClick={load} disabled={loading}>
           {loading ? (
             <Spinner data-icon="inline-start" />

@@ -1,10 +1,16 @@
 import { api } from "@/api";
 import Logo from "@/components/Logo";
 import TrafficLights from "@/components/TrafficLights";
-import { type Page, useNavigation } from "@/contexts/NavigationContext";
 import { Button } from "@/components/ui/button";
+import { type Page, useNavigation } from "@/contexts/NavigationContext";
 import { cn } from "@/lib/utils";
-import { LayoutDashboardIcon, ScrollTextIcon, SettingsIcon } from "lucide-react";
+import {
+  CoinsIcon,
+  LayoutDashboardIcon,
+  NetworkIcon,
+  ScrollTextIcon,
+  SettingsIcon,
+} from "lucide-react";
 import type React from "react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -23,6 +29,8 @@ interface NavItem {
 // 节点启动由初始化向导第三阶段 / CLI `loader init` 承担，控制台不再提供「接入网络」入口。
 const NAV_ITEMS: NavItem[] = [
   { key: "dashboard", icon: LayoutDashboardIcon, labelKey: "nav.dashboard" },
+  { key: "subnet", icon: CoinsIcon, labelKey: "nav.subnet" },
+  { key: "agent", icon: NetworkIcon, labelKey: "nav.agent" },
   { key: "node-logs", icon: ScrollTextIcon, labelKey: "nav.nodeLogs" },
   { key: "settings", icon: SettingsIcon, labelKey: "nav.settings" },
 ];
@@ -35,8 +43,12 @@ const SIDEBAR_MAX_WIDTH = 240;
 function AppName() {
   return (
     <div className="flex min-w-0 flex-col">
-      <span className="truncate text-base leading-[1.1] font-semibold tracking-tight">Computeflux</span>
-      <span className="truncate text-sm leading-[1.1] font-semibold tracking-tight text-sidebar-foreground/70">Minter</span>
+      <span className="truncate text-base leading-[1.1] font-semibold tracking-tight">
+        Computeflux
+      </span>
+      <span className="truncate text-sm leading-[1.1] font-semibold tracking-tight text-sidebar-foreground/70">
+        Minter
+      </span>
     </div>
   );
 }
@@ -53,9 +65,7 @@ function Brand({ className }: { className?: string }) {
       className={cn("flex shrink-0 items-center gap-3.5 px-4 py-3.5", className)}
       style={{ "--wails-draggable": "drag" } as React.CSSProperties}
     >
-      <span
-        className="relative flex size-10 shrink-0 items-center justify-center border border-sidebar-foreground/25 bg-stripes text-white before:pointer-events-none before:absolute before:inset-x-0 before:top-0 before:h-px before:animate-[brand-scan_1.8s_ease-in-out_infinite_alternate] before:bg-[color-mix(in_oklab,var(--sidebar),white_40%)] before:shadow-[0_0_6px_color-mix(in_oklab,var(--sidebar-foreground)_28%,transparent)] before:content-['']"
-      >
+      <span className="relative flex size-10 shrink-0 items-center justify-center border border-sidebar-foreground/25 bg-stripes text-white before:pointer-events-none before:absolute before:inset-x-0 before:top-0 before:h-px before:animate-[brand-scan_1.8s_ease-in-out_infinite_alternate] before:bg-[color-mix(in_oklab,var(--sidebar),white_40%)] before:shadow-[0_0_6px_color-mix(in_oklab,var(--sidebar-foreground)_28%,transparent)] before:content-['']">
         <Logo className="w-7" />
       </span>
       <AppName />
@@ -63,7 +73,8 @@ function Brand({ className }: { className?: string }) {
   );
 }
 
-const hasRuntime = () => typeof window !== "undefined" && !!(window as unknown as { runtime?: unknown }).runtime;
+const hasRuntime = () =>
+  typeof window !== "undefined" && !!(window as unknown as { runtime?: unknown }).runtime;
 const sniffMacOS = () => /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
 
 const Sidebar: React.FC = () => {
@@ -79,7 +90,10 @@ const Sidebar: React.FC = () => {
 
   useEffect(() => {
     setIsMacOS(sniffMacOS() && desktop);
-    api.overview().then((d) => setVersion(d.version || "dev")).catch(() => {});
+    api
+      .overview()
+      .then((d) => setVersion(d.version || "dev"))
+      .catch(() => {});
   }, [desktop]);
 
   const measureItems = NAV_ITEMS.map((item) => ({

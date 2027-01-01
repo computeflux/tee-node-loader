@@ -303,6 +303,11 @@ func handleSetup(w http.ResponseWriter, r *http.Request) {
 		// UI_PORT 不可设置：写入当前面板监听端口（下次启动 loader 的默认值）
 		content = setupSetEnv(content, "UI_PORT", strconv.Itoa(listenPortOrDefault(listenAddr, 31000)))
 		content = setupSetEnvAlways(content, "COMPOSE_PROFILES", "pccs")
+		// 「链上操作」owner 账户种子：首次生成随机值写入 .env（loader 用它签名 Subnet 合约交易）。
+		// 仅在此处（.env 不存在 → 新建）生成，已有 .env 不会被改动。
+		if seed := GenOwnerSeed(); seed != "" {
+			content = setupSetEnvAlways(content, "OWNER_SEED", seed)
+		}
 		if werr := os.WriteFile(envPath, []byte(content), 0o600); werr != nil {
 			fail(".env", werr.Error())
 			return
@@ -346,6 +351,9 @@ func handleSetup(w http.ResponseWriter, r *http.Request) {
 	if req.Ports.PCCS > 0 {
 		pccsURL = fmt.Sprintf("http://127.0.0.1:%d", req.Ports.PCCS)
 	}
+	// 目录/目标地址已变，作废缓存
+	overviewCache.Invalidate()
+	subnetStatusCache.Invalidate()
 
 	res.Hint = "设置完成：genesis 已写入节点运行目录，无需再导入。点「启动节点」即拉起 tee-node（compose up -d），成功后自动进入控制台；此后监控数据全部读自运行中的本地节点。"
 	writeJSON(w, res)

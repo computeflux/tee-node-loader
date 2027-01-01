@@ -1,4 +1,4 @@
-import { api, type Overview, fmtBytes, fmtTime } from "@/api";
+import { type Overview, api, fmtBytes, fmtTime, peekOverview } from "@/api";
 import { Page, PageHeader } from "@/components/Page";
 import {
   AlertDialog,
@@ -31,16 +31,27 @@ import {
   ActivityIcon,
   HardDriveIcon,
   Loader2Icon,
+  NetworkIcon,
+  PackageIcon,
   PlayIcon,
   RefreshCwIcon,
   RotateCwIcon,
   ServerIcon,
+  ShieldCheckIcon,
   SquareIcon,
   UsersIcon,
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
+
+// 资源使用的容器名装饰：每服务一个图标 + 色块 chip（展示名为后端去栈前缀后的 node/pccs/agent）
+const SERVICE_DECOR: Record<string, { icon: typeof ServerIcon; chip: string }> = {
+  node: { icon: ServerIcon, chip: "bg-primary/12 text-primary" },
+  pccs: { icon: ShieldCheckIcon, chip: "bg-warning/15 text-warning" },
+  agent: { icon: NetworkIcon, chip: "bg-success/15 text-success" },
+};
+const SERVICE_DECOR_FALLBACK = { icon: PackageIcon, chip: "bg-muted text-muted-foreground" };
 
 // StatCard —— 与 token-client Dashboard 的本地组件同构：
 // 大写 eyebrow 标签 + 右上图标框 + 2xl tabular-nums 数值 + 可选 meta。
@@ -82,44 +93,40 @@ function StatCard({
 function StatusValue({ on, onText, offText }: { on: boolean; onText: string; offText: string }) {
   return (
     <span className="flex items-center gap-2 text-base font-semibold tracking-tight">
-      <span
-        className={cn("size-2 rounded-full", on ? "bg-success" : "bg-warning")}
-        aria-hidden
-      />
+      <span className={cn("size-2 rounded-full", on ? "bg-success" : "bg-warning")} aria-hidden />
       {on ? onText : offText}
     </span>
   );
 }
 
 const POLL_MS = 5000;
-const HISTORY_CAP = 288; // ~24 分钟 @5s
+const TX_BAR_CAP = 120; // 柱状图最多保留最近 120 块（出块间隔分钟级，窗口足够长）
 
 export default function Dashboard() {
   const { t } = useTranslation();
 
-  const [ov, setOv] = useState<Overview | null>(null);
+  // 先渲染缓存的旧数据，再后台刷新（避免切页/重挂载空白等待）
+  const [ov, setOv] = useState<Overview | null>(() => peekOverview());
   const [refreshing, setRefreshing] = useState(false);
   // 正在操作的容器（每容器单独重启/停止/启动；非空时全部行按钮禁用，避免并发操作风暴）
-  const [busy, setBusy] = useState<{ name: string; action: "restart" | "stop" | "start" } | null>(null);
+  const [busy, setBusy] = useState<{ name: string; action: "restart" | "stop" | "start" } | null>(
+    null,
+  );
   // 待确认停止的容器名（停止不可自动恢复，AlertDialog 二次确认；重启自动回来，不需确认）
   const [stopTarget, setStopTarget] = useState<string | null>(null);
-  // 区块高度走势：客户端按轮询累积（后端无历史序列接口）
-  const historyRef = useRef<{ xs: number[]; ys: number[] }>({ xs: [], ys: [] });
+  // 每块交易数：客户端跨轮询累积 height→num_txs（后端每次只返回最近 N 块，无历史接口）
+  const txMapRef = useRef<Map<number, number>>(new Map());
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (force = false) => {
     try {
-      const d = await api.overview();
+      const d = await api.overview(force);
       setOv(d);
-      if (d.chain.ok && d.chain.latest_height > 0) {
-        const h = historyRef.current;
-        const last = h.ys.length > 0 ? h.ys[h.ys.length - 1] : null;
-        if (last !== d.chain.latest_height) {
-          h.xs.push(Date.now() / 1000);
-          h.ys.push(d.chain.latest_height);
-          if (h.xs.length > HISTORY_CAP) {
-            h.xs.shift();
-            h.ys.shift();
-          }
+      if (d.chain.ok) {
+        const m = txMapRef.current;
+        for (const b of d.chain.blocks ?? []) m.set(b.height, b.num_txs); // 同高度取最新读值
+        if (m.size > TX_BAR_CAP) {
+          const hs = [...m.keys()].sort((x, y) => x - y);
+          for (const h of hs.slice(0, hs.length - TX_BAR_CAP)) m.delete(h);
         }
       }
     } catch {
@@ -135,7 +142,7 @@ export default function Dashboard() {
 
   const handleRefresh = async () => {
     setRefreshing(true);
-    await load();
+    await load(true); // 显式刷新：跳过后端缓存同步重新聚合
     setRefreshing(false);
   };
 
@@ -163,43 +170,28 @@ export default function Dashboard() {
     }
   };
 
+  // 每块交易数柱状图：x=区块高度（数值轴），每块一个点（uPlot 原生 bars 构建器逐点画柱）。
+  // biome-ignore lint/correctness/useExhaustiveDependencies: ov 不在体内直接读取，但它是轮询刷新触发器——load 把新 blocks 累积进 txMapRef 后需随每次 ov 更新重算柱阵
   const chartData = useMemo<[number[], number[]]>(() => {
-    const h = historyRef.current;
-    if (h.xs.length >= 2) return [h.xs, h.ys];
-    const now = Date.now() / 1000;
-    const v = ov?.chain.ok ? ov.chain.latest_height : 0;
-    return [
-      [now - 10, now],
-      [v, v],
-    ];
+    const m = txMapRef.current;
+    const xs: number[] = [];
+    const ys: number[] = [];
+    for (const h of [...m.keys()].sort((a, b) => a - b)) {
+      xs.push(h);
+      ys.push(m.get(h) ?? 0);
+    }
+    return [xs, ys];
   }, [ov]);
 
   const dash = t("common.dash");
   const node = ov?.node;
   const chain = ov?.chain;
   const sync = ov?.sync;
-  const joined = !!ov?.joined;
 
   return (
     <Page>
-      <PageHeader
-        title={t("nav.dashboard")}
-        description={t("dashboard.description")}
-        eyebrow={
-          <Badge variant="outline" className="gap-1.5 font-mono text-xs font-normal">
-            <span
-              className={cn("size-1.5 rounded-full", node?.found ? (joined ? "bg-success" : "bg-warning") : "bg-muted-foreground/40")}
-              aria-hidden
-            />
-            <span>
-              {node?.found ? (joined ? t("dashboard.joined") : t("dashboard.notJoined")) : t("dashboard.notDeployed")}
-            </span>
-            <span aria-hidden>·</span>
-            <span>v{ov?.version || "dev"}</span>
-          </Badge>
-        }
-      >
-
+      {/* 页头不再放状态/版本 eyebrow：接入状态看下方状态卡，版本在侧栏底部 chip */}
+      <PageHeader title={t("nav.dashboard")} description={t("dashboard.description")}>
         <Button variant="outline" size="sm" disabled={refreshing} onClick={handleRefresh}>
           {refreshing ? (
             <Spinner data-icon="inline-start" />
@@ -222,7 +214,7 @@ export default function Dashboard() {
         </div>
       ) : (
         <>
-          {/* 区块高度走势（置顶图表卡，同 token-client Activity 卡位） */}
+          {/* 每块交易数柱状图（置顶图表卡，同 token-client Activity 卡位） */}
           <Card>
             <CardHeader>
               <CardTitle>{t("dashboard.chartTitle")}</CardTitle>
@@ -239,6 +231,7 @@ export default function Dashboard() {
             <div className="-mb-(--card-spacing)">
               <UPlotChart
                 data={chartData}
+                variant="bars"
                 className="aspect-[1/0.35] max-h-64 min-h-32 w-full"
               />
             </div>
@@ -251,12 +244,22 @@ export default function Dashboard() {
               icon={<ServerIcon />}
               value={
                 node?.found ? (
-                  <StatusValue on={node.running} onText={t("dashboard.running")} offText={t("dashboard.stopped")} />
+                  <StatusValue
+                    on={node.running}
+                    onText={t("dashboard.running")}
+                    offText={t("dashboard.stopped")}
+                  />
                 ) : (
-                  <span className="text-base font-semibold text-muted-foreground">{t("dashboard.notDeployed")}</span>
+                  <span className="text-base font-semibold text-muted-foreground">
+                    {t("dashboard.notDeployed")}
+                  </span>
                 )
               }
-              meta={node?.found && node.uptime ? t("dashboard.uptimeMeta", { uptime: node.uptime }) : undefined}
+              meta={
+                node?.found && node.uptime
+                  ? t("dashboard.uptimeMeta", { uptime: node.uptime })
+                  : undefined
+              }
             />
             <StatCard
               label={t("dashboard.latestHeight")}
@@ -264,7 +267,9 @@ export default function Dashboard() {
               value={chain?.ok ? chain.latest_height.toLocaleString() : dash}
               meta={
                 chain?.ok && chain.latest_time ? (
-                  <Badge variant="secondary" className="font-normal">{fmtTime(chain.latest_time)}</Badge>
+                  <Badge variant="secondary" className="font-normal">
+                    {fmtTime(chain.latest_time)}
+                  </Badge>
                 ) : undefined
               }
             />
@@ -275,8 +280,16 @@ export default function Dashboard() {
               meta={
                 sync?.ok ? (
                   <span className="flex items-center gap-2 text-sm">
-                    <StatusValue on={!sync.catching_up} onText={t("dashboard.synced")} offText={t("dashboard.syncing")} />
-                    {sync.network ? <Badge variant="secondary" className="font-normal">{sync.network}</Badge> : null}
+                    <StatusValue
+                      on={!sync.catching_up}
+                      onText={t("dashboard.synced")}
+                      offText={t("dashboard.syncing")}
+                    />
+                    {sync.network ? (
+                      <Badge variant="secondary" className="font-normal">
+                        {sync.network}
+                      </Badge>
+                    ) : null}
                   </span>
                 ) : undefined
               }
@@ -285,7 +298,11 @@ export default function Dashboard() {
               label={t("dashboard.statDisk")}
               icon={<HardDriveIcon />}
               value={ov.data_disk ? `${ov.data_disk.percent.toFixed(1)}%` : dash}
-              meta={ov.data_disk ? `${fmtBytes(ov.data_disk.used)} / ${fmtBytes(ov.data_disk.total)}` : undefined}
+              meta={
+                ov.data_disk
+                  ? `${fmtBytes(ov.data_disk.used)} / ${fmtBytes(ov.data_disk.total)}`
+                  : undefined
+              }
             />
           </div>
 
@@ -298,10 +315,25 @@ export default function Dashboard() {
               <CardContent className="flex flex-col gap-3">
                 {(ov.stats ?? []).map((s) => {
                   const running = s.state === "running";
+                  const decor = SERVICE_DECOR[s.name] ?? SERVICE_DECOR_FALLBACK;
+                  const DecorIcon = decor.icon;
                   return (
                     <div key={s.container_name} className="flex items-center gap-3">
-                      <span className="w-20 shrink-0 truncate text-xs font-medium text-muted-foreground" title={s.name}>
-                        {s.name}
+                      <span
+                        className="flex w-24 shrink-0 items-center gap-1.5"
+                        title={s.container_name}
+                      >
+                        <span
+                          className={cn(
+                            "flex size-5 shrink-0 items-center justify-center rounded-md",
+                            decor.chip,
+                          )}
+                        >
+                          <DecorIcon className="size-3" />
+                        </span>
+                        <span className="truncate text-xs font-semibold text-foreground">
+                          {s.name}
+                        </span>
                       </span>
                       {running ? (
                         <>
@@ -310,7 +342,9 @@ export default function Dashboard() {
                             className={cn(
                               "h-2 flex-1",
                               s.cpu_pct > 90 && "[&>[data-slot=progress-indicator]]:bg-destructive",
-                              s.cpu_pct > 70 && s.cpu_pct <= 90 && "[&>[data-slot=progress-indicator]]:bg-warning",
+                              s.cpu_pct > 70 &&
+                                s.cpu_pct <= 90 &&
+                                "[&>[data-slot=progress-indicator]]:bg-warning",
                             )}
                           />
                           <span className="flex w-44 shrink-0 flex-col items-end font-mono text-xs tabular-nums text-muted-foreground">
@@ -318,7 +352,8 @@ export default function Dashboard() {
                               {t("dashboard.cpuLabel")} {s.cpu_pct.toFixed(1)}%
                             </span>
                             <span>
-                              {t("dashboard.memLabel")} {fmtBytes(s.mem_usage)}/{fmtBytes(s.mem_limit)}
+                              {t("dashboard.memLabel")} {fmtBytes(s.mem_usage)}/
+                              {fmtBytes(s.mem_limit)}
                             </span>
                           </span>
                         </>
@@ -379,7 +414,9 @@ export default function Dashboard() {
                                   </AlertDialogDescription>
                                 </AlertDialogHeader>
                                 <AlertDialogFooter>
-                                  <AlertDialogCancel size="sm">{t("common.cancel")}</AlertDialogCancel>
+                                  <AlertDialogCancel size="sm">
+                                    {t("common.cancel")}
+                                  </AlertDialogCancel>
                                   <AlertDialogAction
                                     variant="destructive"
                                     size="sm"
@@ -428,7 +465,9 @@ export default function Dashboard() {
                     })}
                   </div>
                 ) : null}
-                {ov.docker_error ? <div className="text-xs text-destructive">{ov.docker_error}</div> : null}
+                {ov.docker_error ? (
+                  <div className="text-xs text-destructive">{ov.docker_error}</div>
+                ) : null}
               </CardContent>
             </Card>
 
@@ -439,11 +478,19 @@ export default function Dashboard() {
               </CardHeader>
               <CardContent className="flex flex-col gap-3 text-sm">
                 <div className="flex items-center justify-between gap-3">
-                  <span className="text-xs font-medium tracking-wider text-muted-foreground uppercase">PCCS</span>
+                  <span className="text-xs font-medium tracking-wider text-muted-foreground uppercase">
+                    PCCS
+                  </span>
                   {!ov.pccs.configured ? (
-                    <Badge variant="secondary" className="font-normal">{t("dashboard.notConfigured")}</Badge>
+                    <Badge variant="secondary" className="font-normal">
+                      {t("dashboard.notConfigured")}
+                    </Badge>
                   ) : ov.pccs.reachable ? (
-                    <StatusValue on onText={`${t("dashboard.reachable")} · ${ov.pccs.latency_ms ?? "-"} ms`} offText="" />
+                    <StatusValue
+                      on
+                      onText={`${t("dashboard.reachable")} · ${ov.pccs.latency_ms ?? "-"} ms`}
+                      offText=""
+                    />
                   ) : (
                     <StatusValue on={false} onText="" offText={t("dashboard.unreachable")} />
                   )}
@@ -452,17 +499,31 @@ export default function Dashboard() {
                   <div className="text-xs break-all text-destructive">{ov.pccs.error}</div>
                 ) : null}
                 <div className="flex items-center justify-between gap-3 border-t pt-3">
-                  <span className="text-xs font-medium tracking-wider text-muted-foreground uppercase">Agent</span>
+                  <span className="text-xs font-medium tracking-wider text-muted-foreground uppercase">
+                    Agent
+                  </span>
                   {!ov.agent.found ? (
-                    <Badge variant="secondary" className="font-normal">{t("dashboard.notDeployed")}</Badge>
+                    <Badge variant="secondary" className="font-normal">
+                      {t("dashboard.notDeployed")}
+                    </Badge>
                   ) : ov.agent.running ? (
-                    <StatusValue on onText={`${t("dashboard.running")} · ${ov.agent.uptime ?? ""}`} offText="" />
+                    <StatusValue
+                      on
+                      onText={`${t("dashboard.running")} · ${ov.agent.uptime ?? ""}`}
+                      offText=""
+                    />
                   ) : (
-                    <StatusValue on={false} onText="" offText={`${ov.agent.state} · ${ov.agent.status}`} />
+                    <StatusValue
+                      on={false}
+                      onText=""
+                      offText={`${ov.agent.state} · ${ov.agent.status}`}
+                    />
                   )}
                 </div>
                 {!ov.agent.found ? (
-                  <div className="text-xs text-muted-foreground">{t("dashboard.agentNotDeployed")}</div>
+                  <div className="text-xs text-muted-foreground">
+                    {t("dashboard.agentNotDeployed")}
+                  </div>
                 ) : null}
               </CardContent>
             </Card>
@@ -479,22 +540,29 @@ export default function Dashboard() {
               ) : null}
             </CardHeader>
             <CardContent>
-              <table className="w-full text-sm">
-                <tbody>
-                  {(chain?.blocks ?? []).map((b) => (
-                    <tr key={b.height} className="border-b border-border/50 last:border-0">
-                      <td className="py-1.5 pr-3 font-medium tabular-nums">{b.height.toLocaleString()}</td>
-                      <td className="py-1.5 pr-3 text-muted-foreground">{fmtTime(b.time)}</td>
-                      <td className="py-1.5 text-right tabular-nums text-muted-foreground">{b.num_txs} tx</td>
-                    </tr>
-                  ))}
-                  {chain?.ok && (chain.blocks ?? []).length === 0 ? (
-                    <tr>
-                      <td className="py-1 text-muted-foreground">{t("dashboard.noBlocks")}</td>
-                    </tr>
-                  ) : null}
-                </tbody>
-              </table>
+              {/* blockLimit=30 后行数变多：限高滚动，卡片不致过长 */}
+              <div className="max-h-72 overflow-y-auto">
+                <table className="w-full text-sm">
+                  <tbody>
+                    {(chain?.blocks ?? []).map((b) => (
+                      <tr key={b.height} className="border-b border-border/50 last:border-0">
+                        <td className="py-1.5 pr-3 font-medium tabular-nums">
+                          {b.height.toLocaleString()}
+                        </td>
+                        <td className="py-1.5 pr-3 text-muted-foreground">{fmtTime(b.time)}</td>
+                        <td className="py-1.5 text-right tabular-nums text-muted-foreground">
+                          {b.num_txs} tx
+                        </td>
+                      </tr>
+                    ))}
+                    {chain?.ok && (chain.blocks ?? []).length === 0 ? (
+                      <tr>
+                        <td className="py-1 text-muted-foreground">{t("dashboard.noBlocks")}</td>
+                      </tr>
+                    ) : null}
+                  </tbody>
+                </table>
+              </div>
             </CardContent>
           </Card>
         </>

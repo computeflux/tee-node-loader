@@ -12,7 +12,14 @@ VERSION="dev"
 if [[ "${1:-}" == "--version" && -n "${2:-}" ]]; then
     VERSION="$2"
 else
-    VERSION="$(git describe --tags --always 2>/dev/null || echo dev)"
+    # 与 CI（release.yml）一致：精确 tag > scripts/.version（bump_version.sh 维护）> git describe
+    VERSION="$(git describe --tags --exact-match 2>/dev/null || true)"
+    if [ -z "$VERSION" ]; then
+        VERSION="$(tr -d '[:space:]' < scripts/.version 2>/dev/null || true)"
+    fi
+    if [ -z "$VERSION" ]; then
+        VERSION="$(git describe --tags --always 2>/dev/null || echo dev)"
+    fi
 fi
 
 echo "== [1/3] frontend deps =="

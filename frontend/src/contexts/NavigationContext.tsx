@@ -1,7 +1,7 @@
 import type React from "react";
 import { createContext, useContext, useState } from "react";
 
-export type Page = "dashboard" | "node-logs" | "settings";
+export type Page = "dashboard" | "subnet" | "agent" | "node-logs" | "settings";
 
 interface NavigationContextType {
   currentPage: Page;

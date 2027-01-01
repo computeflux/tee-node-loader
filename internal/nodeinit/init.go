@@ -200,6 +200,12 @@ func ComposeUp(ctx context.Context, o Opts, timeout time.Duration) (string, erro
 	return composeExec(ctx, o, timeout, "up", "-d")
 }
 
+// ComposeRun 导出 compose CLI 调用供其他包使用（如 ui Agent 页启停 profile 服务）：
+// args 追加在 `compose --project-directory <dir> -f <dir>/docker-compose.yml --env-file <dir>/.env` 之后。
+func ComposeRun(ctx context.Context, o Opts, timeout time.Duration, args ...string) (string, error) {
+	return composeExec(ctx, o, timeout, args...)
+}
+
 func composeExec(ctx context.Context, o Opts, timeout time.Duration, args ...string) (string, error) {
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()

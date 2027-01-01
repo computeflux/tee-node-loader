@@ -57,7 +57,9 @@
 | 页面 | 内容 |
 |---|---|
 | 初始化向导 Setup | 首次运行且 stack 目录未初始化时进入：选目录/环境/端口 → POST /api/setup 从二进制生成 genesis/compose/.env（分步结果展示）→ 账户初始化（充值门控）→ 运行节点 → 进入控制台 |
-| 节点监控 Dashboard | StatCard 状态行（节点/高度/Peers/磁盘）+ 区块高度走势 uplot 图（客户端按轮询累积）+ 资源使用（每容器 CPU・内存 + 数据盘 + Docker 磁盘）+ PCCS・Agent，5s 轮询 |
+| 节点监控 Dashboard | StatCard 状态行（节点/高度/Peers/磁盘）+ 区块交易数柱状图（每块 tx 数；后端 blockLimit=30 初始窗口，客户端跨轮询累积最近 120 块）+ 资源使用（每容器 CPU・内存 + 数据盘 + Docker 磁盘）+ PCCS・Agent，5s 轮询 |
+| 链上操作 Subnet | owner 账户（.env OWNER_SEED）直接签名提交 Subnet 合约业务操作（secret 注册/更新/质押/解冻/注销；validator 加入/移出仅 gov，不提供），状态经 contractDryRun 读取 |
+| 接入 Agent | 公网接入 sidecar（profile=agent）：容器启停（compose up/stop agent）+ 隧道状态（连接/信道 QUIC\TCP/服务端/会话时长/累计注册）+ 流量（累计与实时速率、活跃/累计连接、请求数、端口转发上下行），5s 轮询；统计拉自 agent 容器 /stats 端点（NP_STATS_ADDR） |
 | 节点日志 | 直读 tee-node 容器 Docker 日志（stdout+stderr，容器停止后仍可查）+ 时间窗口 + 30s 自动刷新 |
 
 前端不走 wails bindings，统一 `fetch('/api/*')`——因此 **GUI 与 serve（浏览器）模式共用同一套页面与 API**；serve 模式下窗口控制按钮/原生 resize 自动降级隐藏。删除了 token-client 特有的页面/上下文（Models、Auth、SmartRouting 等）与 TrafficChart（依赖其 bindings）。
@@ -96,7 +98,7 @@ bash scripts/dev-server.sh     # 开发面板：serve 模式 + 监听变更自�
 |---|---|---|---|
 | tee-node | 默认 | `tee-node-loader` | 30150 P2P / 30151 RPC / 30152 GQL / 19000 local_tunnel |
 | pccs | `pccs`（.env 默认开） | `tee-node-loader-pccs` | 8081 |
-| agent | `agent`（可选） | `tee-node-loader-agent` | —（仅出站隧道） |
+| agent | `agent`（可选） | `tee-node-loader-agent` | —（仅出站隧道）；统计端点回环发布 `127.0.0.1:${AGENT_STATS_PORT:-9601}` |
 | 监控 UI | —（GUI 窗口或 serve 宿主进程，非容器） | — | serve 模式 31000（`--listen`/`UI_PORT` 可改）；GUI 不监听对外端口 |
 
 ## GUI 桌面模式
@@ -122,24 +124,61 @@ cd ~/node-stack && ./tee-node-loader gui   # 从 stack 目录启动（读其 .en
 
 默认使用运营方发布镜像 **`wetee/pccs:250718`**（`.env` 的 `PCCS_IMAGE` 可换为宿主已有 PCCS 或自建镜像）。Docker Hub 没有 Intel 官方 PCCS 镜像；若基于 Intel PCCS 源码自建替换，生产使用前请自行验证。
 
-宿主已有 PCCS 时：`install --no-pccs`（不起容器），`.env` 的 `PCCS_URL` 指向它（如 `http://127.0.0.1:8081`）——UI 仍监控可达性与延迟。
+### PCCS 地址注入（QCNL，两种场景）
+
+EGo/Intel DCAP 的 QCNL 只认固定文件 `/etc/sgx_default_qcnl.conf`（无环境变量覆盖机制），而 ego 基础镜像烘焙的 `pccs_url` 指向 k8s 集群内部地址，普通环境无法解析。本方案按场景注入：
+
+| 场景 | 机制 | 配置 |
+|---|---|---|
+| ① 栈内 tee-node（compose 内部网络） | tee-node 镜像入口（[tee-node/hack/docker-entrypoint.sh](../tee-node/hack/docker-entrypoint.sh)）启动时按 `PCCS_URL` 环境变量重写容器内 `/etc/sgx_default_qcnl.conf`；compose 默认注入 `https://pccs:8081/sgx/certification/v4/`（本栈 pccs 服务的网络别名），**零配置**。⚠️ `wetee/pccs` 在 8081 提供 **TLS（自签证书）**，故用 https，QCNL 的 `use_secure_cert` 保持 `false` | 外部/宿主已有 PCCS 时：`.env` 设 `PCCS_NODE_URL=<容器内可达地址>`（如 `https://host.docker.internal:8081/sgx/certification/v4/`，compose 已加 `host.docker.internal:host-gateway`；scheme 视对方是否启用 TLS） |
+| ② 裸机多节点共享一个 PCCS（本机域名） | [tee-node/hack/pccs-host-config.sh](../tee-node/hack/pccs-host-config.sh) 改写宿主 `/etc/sgx_default_qcnl.conf`（自动备份，`--show`/`--restore`），同机所有 `ego run` 节点进程生效 | 指向本机可解析域名（`/etc/hosts` 条目或局域网 DNS），如 `https://pccs.my.lan:8081/sgx/certification/v4/` |
+
+`.env` 中两个 PCCS 变量的分工：
+- **`PCCS_URL`** — 宿主侧面板探测地址（Dashboard 可达性/延迟，默认 `https://127.0.0.1:8081/sgx/certification/v4/`）；compose 网络别名 `pccs` 会被 loader 自动改写为 `127.0.0.1:PCCS_PORT`；探测客户端跳过自签证书校验（仅测可达性，不承担安全验证）；
+- **`PCCS_NODE_URL`** — 容器内 QCNL 注入地址（默认即 compose 别名，通常不用设）。
+
+宿主已有 PCCS 时：`install --no-pccs`（不起容器），`.env` 的 `PCCS_URL` 指向它（如 `https://127.0.0.1:8081/sgx/certification/v4/`）供 UI 监控；同时设 `PCCS_NODE_URL` 为容器内可达地址，让 tee-node 的 QCNL 也能取证书。
+
+⚠️ **镜像与模板更新**：入口机制需要含 `hack/docker-entrypoint.sh` 的 tee-node 镜像（跑 `tee-node/hack/build.sh` 产新 tag，更新 `.env` 的 `TEE_NODE_TAG`）；旧镜像会忽略 `PCCS_URL`。compose/.env 模板改动对**已存在的 stack 目录**不自动生效——用 `install --force` 重写，或手动把本仓库根 `docker-compose.yml` 同步过去。
 
 ## agent 镜像（公网接入，可选）
 
-`AGENT_IMAGE`（默认 `wetee/proxy-agent:latest`）需运营方从 [tee-node/tools/proxy](../tee-node/tools/proxy) 构建发布：
+`AGENT_IMAGE`（默认 `wetee/proxy-agent:latest`）由运营方用 [tee-node/tools/proxy](../tee-node/tools/proxy) 的 **`Dockerfile`** 构建（多阶段：golang:1.26-alpine 编译静态二进制 → alpine:3.20 + ca-certificates，非 root `agent` 用户运行，**约 17MB**）：
 
-```dockerfile
-FROM golang:1.23-alpine AS build
-WORKDIR /src
-COPY . .
-RUN go build -trimpath -ldflags="-s -w" -o /out/proxy-agent ./cmd/proxy-agent
-FROM alpine:3.20
-RUN apk add --no-cache ca-certificates
-COPY --from=build /out/proxy-agent /usr/local/bin/proxy-agent
-ENTRYPOINT ["proxy-agent"]
+```bash
+cd apps/tee-node/tools/proxy
+./build-agent-image.sh          # wetee/proxy-agent:<日期 tag> + latest；--push 推送 registry
 ```
 
+镜像内置**统计端点**：compose 已注入 `NP_STATS_ADDR=:9601`（宿主侧仅以回环发布 `127.0.0.1:${AGENT_STATS_PORT:-9601}`），`GET /stats` 返回隧道状态/连接数/流量字节 JSON——面板侧边栏「接入 Agent」页据此展示转发监控并启停容器。裸机独立部署 agent 时按需设 `NP_STATS_ADDR=127.0.0.1:9601`（空 = 关闭，零暴露）。
+
 部署：证书放 `<stack>/data/agent-certs/`（`ca.pem`、`agent-<NP_NODE_ID>.pem`、`agent-<NP_NODE_ID>.key`，与 nodeproxy CA 体系一致），`.env` 设 `NP_SERVER_URLS`（如 `quic://<VPS>:7000,<VPS>:7000` = UDP 为主 TCP 兜底）与 `NP_NODE_ID`，然后 `COMPOSE_PROFILES=pccs,agent docker compose up -d agent`（或重装时 `install --with-agent --force`）。
+
+## 构建与发布（GitHub Actions）
+
+本地构建：`bash scripts/build.sh [--version vX.Y.Z]` → `bin/tee-node-loader`（GUI 与 serve 双模式同一文件；Linux 需 CGO + GTK4/WebKitGTK 开发库）。
+
+CI 自动构建（**仅 Linux**——本程序只在 Linux/Ubuntu 使用），push `v*` tag 触发：
+
+```bash
+./scripts/bump_version.sh            # 推荐：patch/minor/major/X.Y.Z → 更新 scripts/.version + commit + tag + push 一条命令完成
+# 等价手动方式：git tag vX.Y.Z && git push origin vX.Y.Z
+# 或 Actions → Release → Run workflow 手动触发（版本回落 scripts/.version）
+```
+
+版本号优先级：tag（`vX.Y.Z`）> `scripts/.version` > git describe；`bump_version.sh` 把递增结果写回 `scripts/.version` 并随 tag 一起提交，本地 `build.sh` / CI 无 tag 时读它。
+
+`.github/workflows/release.yml` 构建 **linux amd64（x86_64）** 并自动发布 GitHub Release：
+
+| 资产 | 说明 |
+|---|---|
+| `tee-node-loader-linux-amd64` | 服务端二进制（无头服务：`./tee-node-loader-linux-amd64 serve --listen 0.0.0.0:31000`；常驻可 `install --systemd`） |
+| `tee-node-loader_<ver>_amd64.deb` | Ubuntu 安装包（`sudo apt install ./xxx.deb`，带桌面入口「Computeflux Minter」） |
+| `SHA256SUMS` | 发布时由 scripts/publish_release.sh 对全部资产重算 |
+
+⚠️ deb 的 `Depends: libgtk-4-1, libwebkitgtk-6.0-4`：GUI 与 serve 同一二进制、都链接 GTK/WebKit（wails v3），**裸服务器跑 serve 也需这两个运行库**（deb 安装会自动拉取；直接拷二进制则需自行 apt install）。
+
+相关脚本：`scripts/bump_version.sh [patch|minor|major|X.Y.Z] [--dry-run]`（版本递增 + commit/tag/push）、`scripts/package_deb.sh <二进制> <版本> <输出目录> [架构]`（dpkg-deb 打包）、`scripts/publish_release.sh <assets> <tag> <owner/repo> <token>`（纯 curl REST API 发布，幂等上传）。
 
 ## 安全说明
 
