@@ -785,6 +785,9 @@ func buildMux() *http.ServeMux {
 	// Agent 页（公网接入 sidecar）：GET 聚合容器状态 + 隧道/流量统计；POST action=start|stop
 	mux.HandleFunc("/api/agent", handleAgentStatus)
 	mux.HandleFunc("/api/agent/action", handleAgentAction)
+	// 镜像版本检查与升级：推荐镜像来自运营方版本文件（按 CHAIN_ENV），当前镜像读本栈容器实际值
+	mux.HandleFunc("/api/version-check", handleVersionCheck)
+	mux.HandleFunc("/api/upgrade", handleUpgrade)
 	mux.HandleFunc("/api/logs", handleLogs)
 	// 启动基础环境检查（docker/compose、SGX 设备）：失败时前端阻断全部操作
 	mux.HandleFunc("/api/env-check", handleEnvCheck)

@@ -1,4 +1,4 @@
-import { type Overview, api, fmtBytes, fmtTime, peekOverview } from "@/api";
+import { type Overview, type VersionCheckResult, api, fmtBytes, fmtTime, peekOverview } from "@/api";
 import { Page, PageHeader } from "@/components/Page";
 import {
   AlertDialog,
@@ -114,6 +114,10 @@ export default function Dashboard() {
   );
   // 待确认停止的容器名（停止不可自动恢复，AlertDialog 二次确认；重启自动回来，不需确认）
   const [stopTarget, setStopTarget] = useState<string | null>(null);
+  // 镜像版本检查（独立 60s 轮询；后端对版本文件拉取另有缓存）与升级动作
+  const [ver, setVer] = useState<VersionCheckResult | null>(null);
+  const [upgrading, setUpgrading] = useState(false);
+  const [upgradeAsk, setUpgradeAsk] = useState(false);
   // 每块交易数：客户端跨轮询累积 height→num_txs（后端每次只返回最近 N 块，无历史接口）
   const txMapRef = useRef<Map<number, number>>(new Map());
 
@@ -139,6 +143,25 @@ export default function Dashboard() {
     const id = setInterval(load, POLL_MS);
     return () => clearInterval(id);
   }, [load]);
+
+  // 版本检查独立轮询（60s）：失败静默，不打扰主面板；升级完成后立即重拉
+  useEffect(() => {
+    let alive = true;
+    const poll = async () => {
+      try {
+        const v = await api.versionCheck();
+        if (alive) setVer(v);
+      } catch {
+        /* 静默：下次轮询再试 */
+      }
+    };
+    void poll();
+    const id = setInterval(poll, 60_000);
+    return () => {
+      alive = false;
+      clearInterval(id);
+    };
+  }, []);
 
   const handleRefresh = async () => {
     setRefreshing(true);
@@ -167,6 +190,32 @@ export default function Dashboard() {
       toast.error(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(null);
+    }
+  };
+
+  // 一键升级（全部过期组件）：后端写 .env + compose up -d，含镜像拉取可能耗时数分钟；
+  // 完成后重拉版本检查并强刷 overview（容器已按新镜像重建）
+  const doUpgrade = async () => {
+    if (upgrading) return;
+    setUpgrading(true);
+    try {
+      const r = await api.upgrade();
+      if (!r.ok) {
+        toast.error(r.error || t("common.error"));
+      } else {
+        toast.success(r.hint || t("dashboard.versionDone"));
+        try {
+          setVer(await api.versionCheck());
+        } catch {
+          /* 下次轮询补上 */
+        }
+        void load(true);
+      }
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setUpgrading(false);
+      setUpgradeAsk(false);
     }
   };
 
@@ -305,6 +354,100 @@ export default function Dashboard() {
               }
             />
           </div>
+
+          {/* 镜像版本：本栈容器实际镜像 vs 运营方版本文件推荐（按 CHAIN_ENV）；过期可一键升级重建 */}
+          <Card size="sm">
+            <CardHeader>
+              <CardTitle>{t("dashboard.versionTitle")}</CardTitle>
+              <CardAction className="flex items-center gap-2">
+                {ver ? (
+                  <>
+                    <Badge variant="secondary" className="font-normal">
+                      {ver.env}
+                    </Badge>
+                    {ver.outdated > 0 ? (
+                      <Badge className="bg-warning/15 font-normal text-warning">
+                        {t("dashboard.versionOutdated", { count: ver.outdated })}
+                      </Badge>
+                    ) : (
+                      <Badge variant="secondary" className="font-normal">
+                        {t("dashboard.versionUpToDate")}
+                      </Badge>
+                    )}
+                  </>
+                ) : null}
+                <AlertDialog open={upgradeAsk} onOpenChange={setUpgradeAsk}>
+                  <AlertDialogTrigger asChild>
+                    <Button
+                      size="sm"
+                      variant={ver && ver.outdated > 0 ? "default" : "outline"}
+                      disabled={upgrading || !ver || ver.outdated === 0}
+                    >
+                      {upgrading ? (
+                        <Loader2Icon className="animate-spin" />
+                      ) : (
+                        <PackageIcon />
+                      )}
+                      {t("dashboard.versionUpgrade")}
+                    </Button>
+                  </AlertDialogTrigger>
+                  <AlertDialogContent size="sm">
+                    <AlertDialogHeader>
+                      <AlertDialogTitle>{t("dashboard.versionConfirmTitle")}</AlertDialogTitle>
+                      <AlertDialogDescription>
+                        {t("dashboard.versionConfirmDetail", {
+                          list: (ver?.items ?? [])
+                            .filter((i) => i.outdated)
+                            .map((i) => `${i.component}: ${i.current} → ${i.latest}`)
+                            .join("；"),
+                        })}
+                      </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                      <AlertDialogCancel size="sm">{t("common.cancel")}</AlertDialogCancel>
+                      <AlertDialogAction size="sm" onClick={() => void doUpgrade()}>
+                        {t("dashboard.versionUpgrade")}
+                      </AlertDialogAction>
+                    </AlertDialogFooter>
+                  </AlertDialogContent>
+                </AlertDialog>
+              </CardAction>
+            </CardHeader>
+            <CardContent className="flex flex-col gap-1.5 text-sm">
+              {ver?.error ? (
+                <div className="text-xs break-all text-destructive">
+                  {t("dashboard.versionCheckFailed")}: {ver.error}
+                </div>
+              ) : null}
+              {!ver?.error && (ver?.items ?? []).filter((i) => i.deployed).length === 0 ? (
+                <div className="text-xs text-muted-foreground">{t("dashboard.versionNone")}</div>
+              ) : null}
+              {(ver?.items ?? [])
+                .filter((i) => i.deployed)
+                .map((i) => (
+                  <div key={i.component} className="flex items-center gap-2 text-xs">
+                    <span className="w-14 shrink-0 font-semibold">{i.component}</span>
+                    <span
+                      className={cn(
+                        "truncate font-mono",
+                        i.outdated ? "text-muted-foreground line-through" : "text-muted-foreground",
+                      )}
+                      title={i.current}
+                    >
+                      {i.current}
+                    </span>
+                    {i.outdated ? (
+                      <>
+                        <span aria-hidden>→</span>
+                        <span className="truncate font-mono text-warning" title={i.latest}>
+                          {i.latest}
+                        </span>
+                      </>
+                    ) : null}
+                  </div>
+                ))}
+            </CardContent>
+          </Card>
 
           {/* 详情：资源使用 + PCCS/Agent */}
           <div className="grid grid-cols-1 gap-3 @3xl/page:grid-cols-2">

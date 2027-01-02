@@ -320,6 +320,34 @@ export interface AgentActionResult {
   detail?: string;
 }
 
+// ── 镜像版本检查与升级 ──────────────────────────────────────
+
+export interface VersionItem {
+  component: string; // node / pccs / agent
+  current?: string; // 本栈容器实际镜像（空 = 未部署或 docker 查询失败）
+  latest?: string; // 版本文件对该 CHAIN_ENV 的推荐镜像（空 = 文件未提供）
+  deployed: boolean;
+  outdated: boolean;
+}
+
+export interface VersionCheckResult {
+  ok: boolean;
+  url: string;
+  env: string; // stack .env CHAIN_ENV（选版本文件的列）
+  error?: string; // 版本文件拉取/解析失败（不阻塞面板其余功能）
+  items: VersionItem[];
+  outdated: number;
+  at: string;
+}
+
+export interface UpgradeResult {
+  ok: boolean;
+  error?: string;
+  steps?: InitStep[];
+  hint?: string;
+  detail?: string; // compose 输出尾部
+}
+
 async function getJSON<T>(url: string): Promise<T> {
   const resp = await fetch(url, { cache: "no-store" });
   if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -396,6 +424,20 @@ export const api = {
   start: async (name: string): Promise<ContainerOpResult> => {
     const resp = await fetch(`/api/start?name=${encodeURIComponent(name)}`, { method: "POST" });
     return (await resp.json()) as ContainerOpResult;
+  },
+
+  /** 镜像版本检查：本栈容器实际镜像 vs 运营方版本文件推荐值（按 CHAIN_ENV 选列）。 */
+  versionCheck: () => getJSON<VersionCheckResult>("/api/version-check"),
+
+  /** 一键升级：写 .env 新镜像引用 → docker compose up -d 重建容器。
+   *  component 缺省 = 升级全部过期组件；含镜像拉取可能耗时数分钟。 */
+  upgrade: async (component?: string): Promise<UpgradeResult> => {
+    const resp = await fetch("/api/upgrade", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ component: component ?? "" }),
+    });
+    return (await resp.json()) as UpgradeResult;
   },
 
   /** Agent 页：容器状态 + 隧道/流量统计聚合（统计拉自 agent 容器的 /stats 端点）。 */
