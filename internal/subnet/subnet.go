@@ -109,6 +109,9 @@ func ChainConfig(env string) EnvConfig {
 	switch env {
 	case "test":
 		cfg.SubnetAddress = "0x36b1c4d17d476f2bc0e8c07835d9a74c9263b34d"
+	case "main":
+		// tee-node config/main.go MainChainConfig.SubnetAddress（Asset Hub 主网 Subnet 合约）
+		cfg.SubnetAddress = "0x6384fd8c9874d6dc9d04e0e9716ae2cfabe6d122"
 	}
 	return cfg
 }

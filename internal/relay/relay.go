@@ -42,8 +42,8 @@ type EnvConfig struct {
 }
 
 // ChainConfig 按 CHAIN_ENV 返回内置配置——镜像 tee-node config/{local,test,main}.go
-// （单一事实源在 tee-node，那边变更时需同步）。main 环境 tee-node 侧尚为空占位 →
-// 这里禁用，由运营方在 stack .env 设 RELAY_WS_URLS 后启用。
+// （单一事实源在 tee-node，那边变更时需同步）。⚠️ 公共 RPC 限速，生产化前建议
+// 在 stack .env 设 RELAY_WS_URLS 换私有节点。
 func ChainConfig(env string) EnvConfig {
 	switch env {
 	case "local":
@@ -58,6 +58,14 @@ func ChainConfig(env string) EnvConfig {
 			Enabled:  true,
 			URLs:     []string{"wss://asset-hub-paseo-rpc.n.dwellir.com", "wss://sys.turboflakes.io/asset-hub-paseo"},
 			Label:    "Paseo (Asset Hub)",
+			Decimals: DefaultDecimals,
+		}
+	case "main":
+		return EnvConfig{
+			Enabled: true,
+			URLs:    []string{"wss://polkadot-asset-hub-rpc.polkadot.io"},
+			Label:   "Polkadot (Asset Hub)",
+			// Asset Hub 原生币 = DOT，12 位精度（与 tee-node MainChainConfig 同链）
 			Decimals: DefaultDecimals,
 		}
 	default:

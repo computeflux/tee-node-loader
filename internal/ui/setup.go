@@ -217,6 +217,19 @@ func handleSetup(w http.ResponseWriter, r *http.Request) {
 		}
 		*a.dst = p
 	}
+	// AGENT_STATS_PORT（agent 统计回环发布端口，不在向导表单中）：默认 9601，被占用
+	// 自动顺延——同机多栈都启用 agent 时不能抢同一个宿主端口。
+	const defaultAgentStatsPort = 9601
+	agentStats := defaultAgentStatsPort
+	if p, ok := findFree(agentStats); ok {
+		if p != agentStats {
+			shifts = append(shifts, fmt.Sprintf("AGENT_STATS_PORT %d→%d", agentStats, p))
+		}
+		agentStats = p
+	} else {
+		fail("端口校验", fmt.Sprintf("AGENT_STATS_PORT: %d 起无可用端口", defaultAgentStatsPort))
+		return
+	}
 	if len(shifts) > 0 {
 		add("端口检查", strings.Join(shifts, "；")+"（原端口被占用/重复，已自动顺延）", true)
 	}
@@ -244,6 +257,15 @@ func handleSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	add("目录", absDir, true)
 
+	// stack 身份名（compose 项目名 / 容器名前缀）：按目录名派生并写入 .env STACK_NAME。
+	// 同一台机器并行跑多个 stack 时，项目名/容器名/compose 网络名全部以此隔离，
+	// 互不顶掉（历史教训：模板硬编码 tee-node-loader，第二个栈 up 时会与第一个栈冲突）。
+	stack := nodeinit.SanitizeStackName(absDir)
+	if stack == "" {
+		fail("目录名", fmt.Sprintf("无法从 %s 派生合法 stack 名（需以字母或数字开头，仅 a-z 0-9 - _，其它字符按分隔符处理）——请换一个目录名", absDir))
+		return
+	}
+
 	// 2. 环境校验 + 读内嵌 genesis（第 5 步直接写入节点运行目录）
 	avail := genesisEnvs()
 	env := strings.TrimSpace(req.ChainEnv)
@@ -266,9 +288,11 @@ func handleSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 3. docker-compose.yml（已存在则保留，不覆盖用户改动）
+	// 3. docker-compose.yml（已存在则保留，不覆盖用户改动）；新生成时按 stack 身份名
+	//    改写项目名/容器名，实现同机多栈隔离。
 	composePath := filepath.Join(absDir, "docker-compose.yml")
-	if fileExists(composePath) {
+	composeExists := fileExists(composePath)
+	if composeExists {
 		add("docker-compose.yml", "已存在，保留："+composePath, true)
 	} else {
 		compose, rerr := fs.ReadFile(templateAssets, "docker-compose.yml")
@@ -276,11 +300,12 @@ func handleSetup(w http.ResponseWriter, r *http.Request) {
 			fail("docker-compose.yml", rerr.Error())
 			return
 		}
+		compose = nodeinit.RenderComposeStack(compose, stack)
 		if werr := os.WriteFile(composePath, compose, 0o644); werr != nil {
 			fail("docker-compose.yml", werr.Error())
 			return
 		}
-		add("生成 docker-compose.yml", composePath, true)
+		add("生成 docker-compose.yml", fmt.Sprintf("%s（项目名/容器名前缀: %s）", composePath, stack), true)
 	}
 
 	// 4. .env（已存在则保留）：CHAIN_ENV=选定环境 + 端口；NP_NODE_ID/NP_LOCAL_TARGET/
@@ -300,6 +325,16 @@ func handleSetup(w http.ResponseWriter, r *http.Request) {
 		content = setupSetEnv(content, "GQL_PORT", strconv.Itoa(req.Ports.GQL))
 		content = setupSetEnv(content, "LOCAL_TUNNEL_PORT", strconv.Itoa(req.Ports.LocalTunnel))
 		content = setupSetEnv(content, "PCCS_PORT", strconv.Itoa(req.Ports.PCCS))
+		content = setupSetEnv(content, "AGENT_STATS_PORT", strconv.Itoa(agentStats))
+		// STACK_NAME（stack 身份名）：compose 已存在时沿用其项目名（旧 stack 兼容，
+		// 避免与已生成 compose 的容器名脱节），否则用目录派生名。
+		stackID := stack
+		if composeExists {
+			if n := nodeinit.ReadComposeProjectName(composePath); n != "" {
+				stackID = n
+			}
+		}
+		content = setupSetEnvAlways(content, "STACK_NAME", stackID)
 		// UI_PORT 不可设置：写入当前面板监听端口（下次启动 loader 的默认值）
 		content = setupSetEnv(content, "UI_PORT", strconv.Itoa(listenPortOrDefault(listenAddr, 31000)))
 		content = setupSetEnvAlways(content, "COMPOSE_PROFILES", "pccs")
@@ -338,6 +373,15 @@ func handleSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	add("生成 genesis.json", fmt.Sprintf("CHAIN_ENV=%s → %s（%d 字节，来自二进制，已就位于节点运行目录）", env, genesisPath, len(genesisData)), true)
 
+	// 5.5 补齐运行默认文件（data/priv_validator_state.json + config.toml，只补缺不覆盖；
+	//     缺失时共识首次签名会 panic / 宿主 cometbft CLI 调试报错，详见 nodeinit/defaults.go）：
+	if created, derr := nodeinit.EnsureRuntimeDefaults(filepath.Join(resolvedData, "token_chain_data")); derr != nil {
+		fail("准备默认配置", derr.Error())
+		return
+	} else if len(created) > 0 {
+		add("准备默认配置", "已生成: "+strings.Join(created, ", ")+"（已有文件不覆盖）", true)
+	}
+
 	// 6. 就地切换服务端目标目录/地址：后续 overview、init、logs 都指向新 stack，无需重启；
 	//    并持久化到当前目录的 tee-node-loader-state.json（或 TEE_NODE_LOADER_STATE 指定）——下次 gui/serve
 	//    启动直接复用该目录（不再回落到二进制工作目录导致向导重复出现）。
@@ -350,6 +394,11 @@ func handleSetup(w http.ResponseWriter, r *http.Request) {
 	nodeRPCURL = fmt.Sprintf("http://127.0.0.1:%d", req.Ports.RPC)
 	if req.Ports.PCCS > 0 {
 		pccsURL = fmt.Sprintf("http://127.0.0.1:%d", req.Ports.PCCS)
+	}
+	// stack 身份名就地切换（.env STACK_NAME；旧 stack 无该变量 → 保持当前值）：
+	// 后续容器过滤/日志/重启都按新身份查询本栈容器。
+	if sn := readEnvValue(envPath, "STACK_NAME", ""); sn != "" {
+		stackName = sn
 	}
 	// 目录/目标地址已变，作废缓存
 	overviewCache.Invalidate()

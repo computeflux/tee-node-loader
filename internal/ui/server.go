@@ -23,6 +23,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -32,6 +33,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -61,7 +63,7 @@ var (
 	composeDir    = envOr("COMPOSE_DIR", "/compose")
 	dockerSock    = envOr("DOCKER_SOCK", "/var/run/docker.sock")
 	genesisURL    = strings.TrimSpace(os.Getenv("GENESIS_URL"))
-	stackName     = envOr("STACK_NAME", "tee-node-loader")
+	stackName     = envOr("STACK_NAME", nodeinit.LegacyStackName)
 )
 
 func envOr(k, def string) string {
@@ -818,7 +820,38 @@ func Mux() *http.ServeMux { return buildMux() }
 // Run 应用配置并启动监控服务（阻塞直到出错；无头 serve 模式入口）。
 func Run(cfg Config) error {
 	Setup(cfg)
-	log.Printf("tee-node-loader ui listening on %s (data=%s compose=%s)", listenAddr, dataDir, composeDir)
-	srv := &http.Server{Addr: listenAddr, Handler: Mux(), ReadHeaderTimeout: 10 * time.Second}
-	return srv.ListenAndServe()
+	ln, err := listenWithShift(listenAddr)
+	if err != nil {
+		return err
+	}
+	log.Printf("tee-node-loader ui listening on %s (data=%s compose=%s stack=%s)", ln.Addr(), dataDir, composeDir, stackName)
+	srv := &http.Server{Handler: Mux(), ReadHeaderTimeout: 10 * time.Second}
+	return srv.Serve(ln)
+}
+
+// listenWithShift 绑定 TCP 监听；端口已被占用时自动向上顺延（最多试 100 个）——
+// 同一台机器并行运行多个 stack 的面板时，第二个实例不再直接报错退出。
+// 非占用类错误（如端口 <1024 无权限、地址非法）原样返回，不顺延。
+func listenWithShift(addr string) (net.Listener, error) {
+	host, portStr, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, fmt.Errorf("监听地址 %q 非法: %w", addr, err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return nil, fmt.Errorf("监听端口 %q 非法", portStr)
+	}
+	for i := 0; i <= 100; i++ {
+		ln, err := net.Listen("tcp", fmt.Sprintf("%s:%d", host, port+i))
+		if err == nil {
+			if i > 0 {
+				log.Printf("监听端口 %d 已被占用，自动顺延到 %d", port, port+i)
+			}
+			return ln, nil
+		}
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			return nil, err
+		}
+	}
+	return nil, fmt.Errorf("端口 %d 起连续 100 个端口均被占用", port)
 }

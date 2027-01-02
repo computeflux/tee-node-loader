@@ -155,8 +155,12 @@ var handleAgentStatus = func(w http.ResponseWriter, r *http.Request) {
 	}
 	resp.Container = toContainerStatus(containers, "-agent")
 	resp.Config = collectAgentConfig()
-	snap, serr := fetchAgentStats(r.Context())
-	if serr != "" {
+	// 仅当本栈 agent 容器在运行时才拉统计：宿主 stats 端口可能被其它栈的 agent
+	// 占用/复用（同机多栈、AGENT_STATS_PORT 未改时），无条件轮询会读到别人的
+	// stats 显示假「已连接」。
+	if !resp.Container.Running {
+		resp.StatsErr = "本栈 agent 容器未运行，跳过统计端口查询"
+	} else if snap, serr := fetchAgentStats(r.Context()); serr != "" {
 		resp.StatsErr = serr
 	} else {
 		resp.Stats = snap

@@ -13,19 +13,32 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"hash/fnv"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
+	"github.com/computeflux/tee-node-loader/internal/nodeinit"
 	"github.com/computeflux/tee-node-loader/internal/prereq"
 	"github.com/computeflux/tee-node-loader/internal/stackstate"
 	"github.com/computeflux/tee-node-loader/internal/ui"
 )
+
+// stackNameFor 解析 stack 身份名（compose 项目名/容器名前缀，面板据此过滤本栈容器）：
+// 读 compose 目录 .env 的 STACK_NAME（向导/install 生成时按目录名写入，同机多栈各自隔离）；
+// 旧 stack 没有该变量 → 回落历史默认值，保持既有部署行为不变。
+func stackNameFor(dir string) string {
+	if sn := strings.TrimSpace(prereq.ReadEnv(dir)["STACK_NAME"]); sn != "" {
+		return sn
+	}
+	return nodeinit.LegacyStackName
+}
 
 // resolveStackDir 解析 stack 目录：显式传参 > 上次记录的目录（仍有效）> 当前工作目录。
 // 记录持久化在当前目录的 tee-node-loader-state.json，或 TEE_NODE_LOADER_STATE 指定路径
@@ -112,9 +125,21 @@ func resolveUIConfig(dir string, ov uiOverrides) (ui.Config, error) {
 		DataDir:    dataDir,
 		ComposeDir: composeDir,
 		GenesisURL: firstNonEmpty(ov.GenesisURL, get("GENESIS_URL", "")),
-		StackName:  "tee-node-loader",
+		StackName:  stackNameFor(composeDir),
 		Version:    version, // main 包变量：ldflags -X main.version 注入
 	}, nil
+}
+
+// stackIDHash stack 目录绝对路径的稳定短哈希（GUI 单实例锁 ID 用；
+// 路径含 / 等字符，不适合直接做实例标识）。
+func stackIDHash(dir string) string {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		abs = dir
+	}
+	h := fnv.New64a()
+	h.Write([]byte(abs))
+	return strconv.FormatUint(h.Sum64(), 16)
 }
 
 // runGUI 启动桌面应用（无参数运行 = GUI 模式）。
@@ -136,7 +161,8 @@ func runGUI(args []string) error {
 	composeDir := fs.String("compose-dir", "", "compose 项目目录（一键接入用；默认 stack 目录）")
 	fs.Parse(args)
 
-	cfg, err := resolveUIConfig(resolveStackDir(""), uiOverrides{
+	stackDir := resolveStackDir("")
+	cfg, err := resolveUIConfig(stackDir, uiOverrides{
 		GQL: *gql, RPC: *rpc, PCCSURL: *pccsURL, AgentStatsURL: *agentStatsURL, LogToken: *logToken,
 		GenesisURL: *genesisURL, DataDir: *dataDir, ComposeDir: *composeDir,
 	})
@@ -164,7 +190,9 @@ func runGUI(args []string) error {
 			},
 		},
 		SingleInstance: &application.SingleInstanceOptions{
-			UniqueID: "compute-flux-tee-node-loader",
+			// 按 stack 目录隔离：同机多个 stack 的 GUI 可并存互不顶掉；
+			// 同一 stack 重复启动仍是单实例（唤起已有窗口）。
+			UniqueID: "compute-flux-tee-node-loader-" + stackIDHash(stackDir),
 		},
 	})
 

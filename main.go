@@ -175,8 +175,16 @@ func cmdInstall(args []string) error {
 		return fmt.Errorf("创建 stack 目录 %s: %w", absDir, err)
 	}
 
-	// 1. docker-compose.yml（模板 + 可选 simulation 处理）
+	// stack 身份名（compose 项目名/容器名前缀）：按目录名派生并写入 .env STACK_NAME，
+	// 同机多 stack 并行时互相隔离（详见 internal/nodeinit/stackname.go）。
+	stack := nodeinit.SanitizeStackName(absDir)
+	if stack == "" {
+		return fmt.Errorf("无法从 %s 派生合法 stack 名（需以字母或数字开头，仅 a-z 0-9 - _）——请换一个目录名", absDir)
+	}
+
+	// 1. docker-compose.yml（模板 + stack 身份渲染 + 可选 simulation 处理）
 	composePath := filepath.Join(absDir, "docker-compose.yml")
+	composeRegenerated := false
 	if fileExists(composePath) && !*force {
 		fmt.Printf("· docker-compose.yml 已存在，保留（--force 覆盖）: %s\n", composePath)
 	} else {
@@ -184,13 +192,15 @@ func cmdInstall(args []string) error {
 		if rerr != nil {
 			return rerr
 		}
+		compose = nodeinit.RenderComposeStack(compose, stack)
 		if *simulation {
 			compose = stripDevicesBlock(compose)
 		}
 		if werr := os.WriteFile(composePath, compose, 0o644); werr != nil {
 			return werr
 		}
-		fmt.Printf("✓ 写入 %s%s\n", composePath, map[bool]string{true: "（simulation：已移除 SGX devices 段）", false: ""}[*simulation])
+		composeRegenerated = true
+		fmt.Printf("✓ 写入 %s（项目名/容器名前缀: %s）%s\n", composePath, stack, map[bool]string{true: "（simulation：已移除 SGX devices 段）", false: ""}[*simulation])
 	}
 
 	// 2. .env（模板 + flags 覆盖）
@@ -203,6 +213,14 @@ func cmdInstall(args []string) error {
 			return rerr
 		}
 		content := string(env)
+		// STACK_NAME：compose 保留未重新生成时沿用其项目名（旧 stack 兼容），否则用目录派生名
+		stackID := stack
+		if !composeRegenerated {
+			if n := nodeinit.ReadComposeProjectName(composePath); n != "" {
+				stackID = n
+			}
+		}
+		content = setEnvLineAlways(content, "STACK_NAME", stackID)
 		content = setEnvLine(content, "TEE_NODE_TAG", *tag)
 		content = setEnvLine(content, "CHAIN_ENV", *chainEnv)
 		content = setEnvLine(content, "GENESIS_URL", *genesisURL)

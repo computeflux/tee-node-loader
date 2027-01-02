@@ -27,7 +27,7 @@ func handleRelayBalance(w http.ResponseWriter, r *http.Request) {
 
 	stackEnv := prereq.ReadEnv(composeDir)
 	opts := relay.QueryOpts{Env: stackEnv["CHAIN_ENV"], Addr: addr}
-	// .env 覆盖：RELAY_WS_URLS 逗号分隔多 provider（main 环境无内置地址，靠它启用）
+	// .env 覆盖：RELAY_WS_URLS 逗号分隔多 provider（各环境均有内置 RPC，公共限速时换私有节点）
 	if u := strings.TrimSpace(stackEnv["RELAY_WS_URLS"]); u != "" {
 		for _, p := range strings.Split(u, ",") {
 			if p = strings.TrimSpace(p); p != "" {

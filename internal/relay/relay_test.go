@@ -81,8 +81,14 @@ func TestChainConfig(t *testing.T) {
 	if c := ChainConfig("local"); !c.Enabled || len(c.URLs) == 0 {
 		t.Errorf("local config = %+v, want enabled with URLs", c)
 	}
-	// main：tee-node 侧为空占位 → 禁用（需 .env RELAY_WS_URLS 覆盖）
-	if c := ChainConfig("main"); c.Enabled || len(c.URLs) != 0 {
-		t.Errorf("main config = %+v, want disabled", c)
+	// main：镜像 tee-node config/main.go MainChainConfig（Asset Hub 主网）——
+	// 钉住 URL/Label，tee-node 侧变更时本测试提醒同步。
+	if c := ChainConfig("main"); !c.Enabled || len(c.URLs) != 1 ||
+		c.URLs[0] != "wss://polkadot-asset-hub-rpc.polkadot.io" ||
+		c.Label != "Polkadot (Asset Hub)" || c.Decimals != 12 {
+		t.Errorf("main config = %+v, want enabled mirroring tee-node config/main.go", c)
+	}
+	if c := ChainConfig("staging"); c.Enabled || len(c.URLs) != 0 {
+		t.Errorf("unknown env = %+v, want disabled", c)
 	}
 }

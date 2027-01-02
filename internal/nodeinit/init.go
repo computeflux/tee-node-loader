@@ -163,6 +163,17 @@ func Run(ctx context.Context, o Opts) Result {
 		return res
 	}
 
+	// 3.5 补齐运行默认文件（只补缺，不覆盖；详见 defaults.go）：
+	//   - data/ 目录 + priv_validator_state.json：节点签名状态的持久化位置（NewWAL 启动时会建 data/，
+	//     这里补齐免依赖其内部时序，并对齐 v2 目录布局）
+	//   - config.toml：tee-node 不读（共识配置在代码内构建），为 v2 目录一致性与宿主 cometbft CLI 调试保留
+	if created, derr := EnsureRuntimeDefaults(chainDir); derr != nil {
+		add("准备默认配置", derr.Error(), false)
+		return res
+	} else if len(created) > 0 {
+		add("准备默认配置", "已生成: "+strings.Join(created, ", ")+"（已有文件不覆盖）", true)
+	}
+
 	// 4. docker compose up -d tee-node（宿主/容器内均可，走本机 docker CLI + daemon）
 	out, err := composeExec(ctx, o, 3*time.Minute, "up", "-d", "tee-node")
 	if err != nil {

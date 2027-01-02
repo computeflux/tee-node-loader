@@ -35,7 +35,7 @@
   - PCCS 状态：可达性 + 延迟探测（`PCCS_URL`，支持指向宿主已有 PCCS）
   - 节点日志：直读 tee-node 容器 Docker 日志（不依赖 LOG_API_TOKEN；容器停止/崩溃后仍可查历史）
 - **首次运行初始化向导**：stack 目录缺 `docker-compose.yml`/`.env` 时，面板与 GUI 启动后进入向导页（loading → 表单）：选目录、链环境（CHAIN_ENV，默认 main）、宿主端口（被占用/重复时自动向下顺延到下一个空闲端口；面板 UI 端口不可设置，按当前监听端口写入 .env）→ 从二进制内嵌模板生成 `docker-compose.yml` + `.env`（agent 的 NP_NODE_ID/NP_LOCAL_TARGET/NP_FORWARD_TARGETS 不预置，compose `${VAR:-默认}` 兜底），并按环境把内嵌 genesis（`genesis/<env>.json`）**直接写入节点运行目录** `<DATA_DIR>/token_chain_data/config/genesis.json`。**选定目录即节点数据根目录**：模板默认 `DATA_DIR=.`，token_chain_data 直接位于其下（与 tee-node cache/node0 扁平布局一致，不再套 data 层），与容器挂载路径一一对应、无需中转导入→ 完成后服务端就地切换目标目录，监控数据一律读自运行中的本地 tee-node（GraphQL/RPC）
-- **节点启动**：初始化向导第三阶段「运行节点」= `loader init`（控制台不再提供接入按钮）= 导入 genesis/配置（`data/import/` 或 `GENESIS_URL`；向导生成的已直接位于运行目录，自动跳过导入）→ `compose up -d tee-node` → 轮询 peers/同步状态判定「已接入」，幂等可重复执行
+- **节点启动**：初始化向导第三阶段「运行节点」= `loader init`（控制台不再提供接入按钮）= 导入 genesis/配置（`data/import/` 或 `GENESIS_URL`；向导生成的已直接位于运行目录，自动跳过导入）→ 补齐运行默认文件（只补缺不覆盖：`config/config.toml`——tee-node 不读、供 v2 目录一致性与宿主 cometbft CLI 调试；`data/priv_validator_state.json` + `data/` 目录——节点签名状态的持久化位置，对齐 v2 布局）→ `compose up -d tee-node` → 轮询 peers/同步状态判定「已接入」，幂等可重复执行
 - **compose 直通**：`up / down / restart / ps / logs` 子命令；写出的 stack 目录也支持手动 `docker compose` 操作
 - **GUI 桌面模式**（Wails v3）：单实例锁、窗口内嵌面板；Linux 需 GTK4 + WebKitGTK 6.0 运行时（见下）
 
@@ -46,7 +46,7 @@
 | 硬件 | Intel SGX（DCAP 驱动 + `/dev/sgx_enclave`/`sgx_provision`）；无 SGX 只能 `--simulation` 模拟（见 FAQ） |
 | 软件 | Docker ≥ 20.10（含 compose v2）、curl |
 | 镜像 | `wetee/tee-provider:<tag>` 可从 registry 拉取（tee-node 仓库 `hack/build.sh` 构建推送）；默认钉扎 `2026-12-31-19_37`（`.env` 的 `TEE_NODE_TAG` / `install --tag` 可覆盖） |
-| genesis | 二进制按环境内嵌（`genesis/main.json` / `genesis/test.json`，向导选择 CHAIN_ENV 生成；⚠️ 当前仅内嵌 test，main 需运营方提供后放入 `genesis/main.json` 重编）；也可用运营方文件（`data/import/`）或 `GENESIS_URL` 覆盖 |
+| genesis | 二进制按环境内嵌（`genesis/main.json` / `genesis/test.json`，向导选择 CHAIN_ENV 生成；main 为默认环境——chain_id `computeflux-main`，3 validators + runtime.wasm + sudo）；也可用运营方文件（`data/import/`）或 `GENESIS_URL` 覆盖。⚠️ 内嵌 genesis 的 validators 目前是 cometbft init 密钥（占位）：TEE 节点首次启动会在 enclave 内随机生成真实签名密钥并打印到日志（PrintValidatorForGenesis），不一致则不出块——首启后需按日志重写 validators（三节点字节一致）再重启，详见 tee-node docs/init_chain.md |
 
 跑 `./tee-node-loader prereqs --dir <stack目录>` 可随时体检。
 
